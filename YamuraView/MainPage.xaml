@@ -25,16 +25,11 @@
     <Grid Padding="12" RowDefinitions="Auto,*" RowSpacing="8" SafeAreaEdges="All">
 
         <HorizontalStackLayout Grid.Row="0" Spacing="8">
-            <Button Text="Open" Clicked="OnOpenFilesClicked" />
-            <Button Text="Track Map" Clicked="OnTrackMapMenuClicked" />
-            <Button Text="Strip Chart Channels" Clicked="OnSelectStripChartChannelsClicked" />
-            <Button Text="Track Map Channels" Clicked="OnSelectTrackMapChannelsClicked" />
-            <Button Text="Traction Circle Channels" Clicked="OnSelectTractionCircleChannelsClicked" />
+            <Button Text="Files" Clicked="OnFilesMenuClicked" />
+            <Button Text="Channels" Clicked="OnChannelsMenuClicked" />
             <Button Text="Zoom All" Clicked="OnZoomAllClicked" />
             <Button x:Name="ReplayToggleButton" Text="Replay: Off" Clicked="OnReplayToggleClicked" />
-            <Button Text="Align Runs" Clicked="OnAlignRunsClicked" />
-            <Button Text="Lap/Sector Times" Clicked="OnTrackTimingClicked" />
-            <Button Text="Delta Time" Clicked="OnDeltaTimeClicked" />
+            <Button Text="Time" Clicked="OnTimeMenuClicked" />
             <Button Text="Video" Clicked="OnVideoMenuClicked" />
             <Button Text="Settings" Clicked="OnSettingsClicked" />
             <Button Text="About" Clicked="OnAboutClicked" />

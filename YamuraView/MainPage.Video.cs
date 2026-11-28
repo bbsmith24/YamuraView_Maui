@@ -119,30 +119,27 @@ public partial class MainPage
 
     // ===== Video menu =====
 
+    /// <summary>Top-bar "Video": sync and display options for the loaded video. Videos are
+    /// opened from Files &gt; Open (with or after the log files).</summary>
     private async void OnVideoMenuClicked(object? sender, EventArgs e)
     {
-        const string load = "Load Video";
         const string autoSync = "Auto-Sync (GoPro GPS)";
         const string setOffset = "Set Sync Offset";
         const string showVideo = "Show Video";
         const string showCircle = "Show Traction Circle";
         const string close = "Close Video";
 
-        List<string> options = new() { load };
-        if (videoPath != null)
+        if (videoPath == null)
         {
-            options.Add(autoSync);
-            options.Add(setOffset);
-            options.Add(VideoPane.IsVisible ? showCircle : showVideo);
-            options.Add(close);
+            await DisplayAlertAsync("Video",
+                "No video loaded. Open one with Files > Open - pick it together with the log files, or after them.", "OK");
+            return;
         }
 
-        string choice = await DisplayActionSheetAsync("Video", "Cancel", null, options.ToArray());
+        string choice = await DisplayActionSheetAsync("Video", "Cancel", null,
+            autoSync, setOffset, VideoPane.IsVisible ? showCircle : showVideo, close);
         switch (choice)
         {
-            case load:
-                await LoadVideoAsync();
-                break;
             case autoSync:
                 await AutoSyncVideoAsync();
                 break;
@@ -161,27 +158,15 @@ public partial class MainPage
         }
     }
 
-    private async Task LoadVideoAsync()
+    /// <summary>Loads and syncs a video picked in Files &gt; Open.
+    /// Returns true if it was loaded - false when there are no runs or the run pick was
+    /// cancelled.</summary>
+    private async Task<bool> LoadVideoFromPathAsync(string path)
     {
         if (dataLogger.runData.Count == 0)
         {
             await DisplayAlertAsync("Video", "Load a log file first, then the video to sync with it.", "OK");
-            return;
-        }
-        string? path;
-        try
-        {
-            path = await VideoFilePicker.PickAsync();
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Log($"LoadVideoAsync: picker failed: {ex.Message}");
-            await DisplayAlertAsync("Video", ex.Message, "OK");
-            return;
-        }
-        if (path == null)
-        {
-            return;
+            return false;
         }
 
         VideoGpsTime gps = await Task.Run(() => GoProGpmf.ReadVideoStartUtc(path));
@@ -195,7 +180,7 @@ public partial class MainPage
         RunData? run = overlapping.Count == 1 ? overlapping[0] : await PickVideoRunAsync(overlapping);
         if (run == null)
         {
-            return;
+            return false;
         }
 
         PauseVideo();
@@ -238,6 +223,7 @@ public partial class MainPage
                 $"{why}\n\nTo sync by hand: play or frame-step the video to something you can also find in " +
                 "the data (launch, a bump, a cone), put the chart cursor on that same moment, then tap Lock Sync.", "OK");
         }
+        return true;
     }
 
     /// <summary>Asks which run the video belongs to, offering the GPS-overlapping runs if
@@ -318,7 +304,7 @@ public partial class MainPage
         PauseVideo();
         VideoPlayer.Stop();
         VideoPlayer.Source = null;
-        VideoFilePicker.Release();
+        VideoFileAccess.Release();
         videoPath = null;
         videoRunName = null;
         videoOffset = null;

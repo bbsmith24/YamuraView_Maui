@@ -1069,20 +1069,66 @@ public partial class MainPage : ContentPage
         tractionCircleDrawable.CursorEligibleRuns = runNames;
     }
 
-    private async void OnOpenFilesClicked(object? sender, EventArgs e)
+    /// <summary>
+    /// Files &gt; Open: one picker for any mix of log files, a track map and a video, sorted
+    /// by extension. The track map loads first so the runs align to its start line as they
+    /// load, then every log file, then the video (it needs the runs to sync against). Only
+    /// the first track map and the first video are used - the rest are reported as skipped.
+    /// </summary>
+    private async void OnOpenAnyFilesClicked(object? sender, EventArgs e)
     {
-        IReadOnlyList<string> filePaths;
+        IReadOnlyList<string> picked;
         try
         {
-            filePaths = await LogFilePicker.PickMultipleAsync();
+            picked = await OpenFilesPicker.PickAsync();
         }
         catch (Exception ex)
         {
-            AppLogger.Log($"OnOpenFilesClicked: file picker failed: {ex.Message}");
+            AppLogger.Log($"OnOpenAnyFilesClicked: picker failed: {ex.Message}");
             await DisplayAlertAsync("Open Failed", ex.Message, "OK");
             return;
         }
 
+        string? videoLoaded = null;
+        try
+        {
+            static string Ext(string p) => Path.GetExtension(p).ToLowerInvariant();
+            List<string> maps = picked.Where(p => Ext(p) == OpenFilesPicker.TrackMapExtension).ToList();
+            List<string> videos = picked.Where(p => VideoFileAccess.Extensions.Contains(Ext(p))).ToList();
+            List<string> logs = picked.Where(p => OpenFilesPicker.LogExtensions.Contains(Ext(p))).ToList();
+            List<string> skipped = picked.Except(maps).Except(videos).Except(logs)
+                .Select(p => $"{Path.GetFileName(p)} (not a log, track map or video)")
+                .Concat(maps.Skip(1).Select(p => $"{Path.GetFileName(p)} (only one track map is used)"))
+                .Concat(videos.Skip(1).Select(p => $"{Path.GetFileName(p)} (only one video is used)"))
+                .ToList();
+
+            if (maps.Count > 0)
+            {
+                // with logs coming, stay quiet: they align to the map as they load
+                await LoadTrackMapAsync(maps[0], quietIfNoRuns: logs.Count > 0);
+            }
+            if (logs.Count > 0)
+            {
+                await LoadLogFilesAsync(logs);
+            }
+            if (videos.Count > 0 && await LoadVideoFromPathAsync(videos[0]))
+            {
+                videoLoaded = videos[0];
+            }
+            if (skipped.Count > 0)
+            {
+                await DisplayAlertAsync("Open", "Skipped:\n" + string.Join("\n", skipped), "OK");
+            }
+        }
+        finally
+        {
+            // iOS/Mac: release the picked files' access, keeping only the loaded video's
+            OpenFilesPicker.Finish(videoLoaded);
+        }
+    }
+
+    private async Task LoadLogFilesAsync(IReadOnlyList<string> filePaths)
+    {
         // Parse every file before touching the charts even once: redrawing the GraphicsViews
         // after each file in quick succession (once per file, back-to-back with no time for the
         // native WinUI compositor to settle) is what was crashing the whole process natively
@@ -1259,6 +1305,68 @@ public partial class MainPage : ContentPage
             }
         }
         return names.ToList();
+    }
+
+    /// <summary>Top-bar "Time": run alignment and the timing views, in one button to save
+    /// toolbar width on narrower screens (iPad).</summary>
+    private async void OnTimeMenuClicked(object? sender, EventArgs e)
+    {
+        const string alignRuns = "Align Runs";
+        const string lapSector = "Lap/Sector Times";
+        const string deltaTime = "Delta Time";
+        string choice = await DisplayActionSheetAsync("Time", "Cancel", null, alignRuns, lapSector, deltaTime);
+        switch (choice)
+        {
+            case alignRuns:
+                OnAlignRunsClicked(sender, e);
+                break;
+            case lapSector:
+                OnTrackTimingClicked(sender, e);
+                break;
+            case deltaTime:
+                OnDeltaTimeClicked(sender, e);
+                break;
+        }
+    }
+
+    /// <summary>Top-bar "Files": the combined Open and the Track Map menu, in one button to
+    /// save toolbar width on narrower screens (iPad).</summary>
+    private async void OnFilesMenuClicked(object? sender, EventArgs e)
+    {
+        const string open = "Open (logs, track map, video)";
+        const string trackMap = "Track Map";
+        string choice = await DisplayActionSheetAsync("Files", "Cancel", null, open, trackMap);
+        switch (choice)
+        {
+            case open:
+                OnOpenAnyFilesClicked(sender, e);
+                break;
+            case trackMap:
+                OnTrackMapMenuClicked(sender, e);
+                break;
+        }
+    }
+
+    /// <summary>Top-bar "Channels": one menu for the three charts' channel pickers, to save
+    /// toolbar width on narrower screens (iPad).</summary>
+    private async void OnChannelsMenuClicked(object? sender, EventArgs e)
+    {
+        const string stripChart = "Strip Chart Channels";
+        const string trackMap = "Track Map Channels";
+        const string tractionCircle = "Traction Circle Channels";
+        string choice = await DisplayActionSheetAsync("Channels", "Cancel", null, stripChart, trackMap, tractionCircle);
+        switch (choice)
+        {
+            case stripChart:
+                OnSelectStripChartChannelsClicked(sender, e);
+                break;
+            case trackMap:
+                OnSelectTrackMapChannelsClicked(sender, e);
+                break;
+            case tractionCircle:
+                OnSelectTractionCircleChannelsClicked(sender, e);
+                break;
+        }
     }
 
     private async void OnSelectStripChartChannelsClicked(object? sender, EventArgs e)
@@ -2234,7 +2342,15 @@ public partial class MainPage : ContentPage
         {
             return;
         }
+        await LoadTrackMapAsync(path, quietIfNoRuns: false);
+    }
 
+    /// <summary>Reads a .ytm and makes it the active track map (see
+    /// <see cref="OnLoadTrackMapClicked"/>). With <paramref name="quietIfNoRuns"/> the
+    /// "runs you open now will align" note is skipped - the multi-file Open loads the runs
+    /// right after. Returns false if the file couldn't be read.</summary>
+    private async Task<bool> LoadTrackMapAsync(string path, bool quietIfNoRuns)
+    {
         TrackMap map;
         try
         {
@@ -2242,9 +2358,9 @@ public partial class MainPage : ContentPage
         }
         catch (Exception ex)
         {
-            AppLogger.Log($"OnLoadTrackMapClicked: read failed: {ex.Message}");
+            AppLogger.Log($"LoadTrackMapAsync: read failed: {ex.Message}");
             await DisplayAlertAsync("Load Track Map", $"Couldn't read the track map: {ex.Message}", "OK");
-            return;
+            return false;
         }
 
         trackMapDrawable.OverlayMap = map;
@@ -2255,9 +2371,12 @@ public partial class MainPage : ContentPage
             // no runs yet: the map still becomes the active source, so runs loaded next align to it
             dataLogger.AlignmentTrackMap = map;
             RefreshCharts();
-            await DisplayAlertAsync("Load Track Map",
-                $"Loaded '{map.Name}'. Runs you open now will align to its start line.", "OK");
-            return;
+            if (!quietIfNoRuns)
+            {
+                await DisplayAlertAsync("Load Track Map",
+                    $"Loaded '{map.Name}'. Runs you open now will align to its start line.", "OK");
+            }
+            return true;
         }
 
         string? warning = TrackMapAlignment.ApplyToAllRuns(dataLogger, map);
@@ -2266,6 +2385,7 @@ public partial class MainPage : ContentPage
         RefreshCharts();
         await DisplayAlertAsync("Load Track Map",
             warning ?? $"Aligned {dataLogger.runData.Count} run(s) to '{map.Name}'.", "OK");
+        return true;
     }
 
     /// <summary>Shows the lap/sector timing of every loaded run against the active track map.</summary>
@@ -2274,7 +2394,7 @@ public partial class MainPage : ContentPage
         TrackMap? map = dataLogger.AlignmentTrackMap;
         if (map == null)
         {
-            await DisplayAlertAsync("Lap/Sector Times", "Load a track map first (Load Track Map).", "OK");
+            await DisplayAlertAsync("Lap/Sector Times", "Load a track map first (Files > Open, or Files > Track Map > Load Track Map).", "OK");
             return;
         }
         if (dataLogger.runData.Count == 0)

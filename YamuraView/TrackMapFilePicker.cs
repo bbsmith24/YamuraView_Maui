@@ -4,7 +4,7 @@ namespace YamuraView;
 
 /// <summary>
 /// Saves and opens ".ytm" track-map files across platforms. Windows uses the native WinRT
-/// pickers bound to the app window (same approach as <see cref="LogFilePicker"/>, which works
+/// pickers bound to the app window (same approach as <see cref="OpenFilesPicker"/>, which works
 /// around a MAUI picker crash). On mobile/Mac there is no core save-picker, so a save writes the
 /// file into the app's cache and hands it to the system share sheet - the natural way to get a
 /// map authored on a phone off to an analysis machine.
