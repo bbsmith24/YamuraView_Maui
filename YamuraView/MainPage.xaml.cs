@@ -207,9 +207,13 @@ public partial class MainPage : ContentPage
         stripChartPointer.PointerExited += (_, _) => OnStripChartPointerExited();
         StripChartView.GestureRecognizers.Add(stripChartPointer);
 
+#if !MACCATALYST
+        // touch pinch (iPad, Android, Windows touch). Not on the Mac: trackpad pinch was
+        // unreliable there, and two-finger swipes zoom and pan instead (see below).
         PinchGestureRecognizer stripChartPinch = new();
         stripChartPinch.PinchUpdated += OnStripChartPinchUpdated;
         StripChartView.GestureRecognizers.Add(stripChartPinch);
+#endif
 
         PanGestureRecognizer stripChartPan = new();
         stripChartPan.PanUpdated += OnStripChartPanUpdated;
@@ -240,7 +244,7 @@ public partial class MainPage : ContentPage
         // vertical zooms like the Windows wheel (an iMac's Magic Mouse can't pinch at all),
         // mostly horizontal pans the zoomed window. A scroll-only pan recognizer (no touch
         // types) so clicks and drags still reach the MAUI gestures, and allowed to run
-        // alongside them so it doesn't shut out the trackpad pinch.
+        // alongside them rather than competing.
         StripChartView.HandlerChanged += (_, _) =>
         {
             if (StripChartView.Handler?.PlatformView is UIKit.UIView view)
