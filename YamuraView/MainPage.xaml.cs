@@ -236,9 +236,11 @@ public partial class MainPage : ContentPage
             }
         };
 #elif MACCATALYST
-        // Mac: scroll (mouse wheel, Magic Mouse or two-finger trackpad swipe) zooms like the
-        // Windows wheel - an iMac's Magic Mouse can't pinch at all. A scroll-only pan
-        // recognizer (no touch types) so clicks and drags still reach the MAUI gestures.
+        // Mac: scroll (mouse wheel, Magic Mouse or two-finger trackpad swipe) - mostly
+        // vertical zooms like the Windows wheel (an iMac's Magic Mouse can't pinch at all),
+        // mostly horizontal pans the zoomed window. A scroll-only pan recognizer (no touch
+        // types) so clicks and drags still reach the MAUI gestures, and allowed to run
+        // alongside them so it doesn't shut out the trackpad pinch.
         StripChartView.HandlerChanged += (_, _) =>
         {
             if (StripChartView.Handler?.PlatformView is UIKit.UIView view)
@@ -250,7 +252,8 @@ public partial class MainPage : ContentPage
                 stripChartScrollZoom = new UIKit.UIPanGestureRecognizer(OnStripChartScrollZoom)
                 {
                     AllowedScrollTypesMask = UIKit.UIScrollTypeMask.All,
-                    AllowedTouchTypes = Array.Empty<Foundation.NSNumber>()
+                    AllowedTouchTypes = Array.Empty<Foundation.NSNumber>(),
+                    Delegate = new SimultaneousGestureDelegate()
                 };
                 view.AddGestureRecognizer(stripChartScrollZoom);
             }
@@ -285,30 +288,121 @@ public partial class MainPage : ContentPage
     // points of scroll per WheelZoomFactor step - about one mouse-wheel notch
     private const float ScrollPointsPerZoomStep = 40f;
 
+    // what the current scroll gesture does, decided by its first clear movement and kept
+    // until it ends, so a swipe that drifts a little off-axis doesn't flip between the two
+    private enum ScrollMode { Undecided, Zoom, Pan }
+    private ScrollMode stripChartScrollMode;
+    private float stripChartScrollPendingX;
+    private float stripChartScrollPendingY;
+
+    // movement (points) before a gesture commits to zoom or pan
+    private const float ScrollDecidePoints = 4f;
+
     private void OnStripChartScrollZoom(UIKit.UIPanGestureRecognizer recognizer)
     {
-        if (recognizer.State != UIKit.UIGestureRecognizerState.Began &&
-            recognizer.State != UIKit.UIGestureRecognizerState.Changed)
-        {
-            return;
-        }
         UIKit.UIView? view = recognizer.View;
         if (view == null)
         {
             return;
         }
+        if (recognizer.State == UIKit.UIGestureRecognizerState.Began)
+        {
+            stripChartScrollMode = ScrollMode.Undecided;
+            stripChartScrollPendingX = 0;
+            stripChartScrollPendingY = 0;
+        }
+        else if (recognizer.State != UIKit.UIGestureRecognizerState.Changed)
+        {
+            stripChartScrollMode = ScrollMode.Undecided; // ended / cancelled
+            return;
+        }
+
         // incremental: take this event's movement, then zero it for the next one
-        float dy = (float)recognizer.TranslationInView(view).Y;
+        CoreGraphics.CGPoint translation = recognizer.TranslationInView(view);
         recognizer.SetTranslation(CoreGraphics.CGPoint.Empty, view);
-        if (dy == 0)
+        float dx = (float)translation.X;
+        float dy = (float)translation.Y;
+
+        if (stripChartScrollMode == ScrollMode.Undecided)
+        {
+            stripChartScrollPendingX += dx;
+            stripChartScrollPendingY += dy;
+            if (MathF.Max(MathF.Abs(stripChartScrollPendingX), MathF.Abs(stripChartScrollPendingY)) < ScrollDecidePoints)
+            {
+                return;
+            }
+            stripChartScrollMode = MathF.Abs(stripChartScrollPendingY) >= MathF.Abs(stripChartScrollPendingX)
+                ? ScrollMode.Zoom
+                : ScrollMode.Pan;
+            // apply the movement that decided it, so the gesture doesn't feel sticky
+            dx = stripChartScrollPendingX;
+            dy = stripChartScrollPendingY;
+        }
+
+        if (stripChartScrollMode == ScrollMode.Zoom && dy != 0)
+        {
+            // scrolling up (content moving up, as with the Windows wheel turned away) zooms in
+            float factor = MathF.Pow(WheelZoomFactor, -dy / ScrollPointsPerZoomStep);
+            ZoomStripChartAroundPixel((float)recognizer.LocationInView(view).X, factor);
+        }
+        else if (stripChartScrollMode == ScrollMode.Pan && dx != 0)
+        {
+            PanStripChartByPixels(dx);
+        }
+    }
+
+    /// <summary>Lets the scroll recognizer run at the same time as MAUI's pinch/pan/tap
+    /// recognizers on the Strip Chart instead of competing with them.</summary>
+    private sealed class SimultaneousGestureDelegate : UIKit.UIGestureRecognizerDelegate
+    {
+        public override bool ShouldRecognizeSimultaneously(UIKit.UIGestureRecognizer gestureRecognizer, UIKit.UIGestureRecognizer otherGestureRecognizer)
+            => true;
+    }
+#endif
+
+    /// <summary>
+    /// Slides the zoomed Strip Chart window sideways by a pixel distance, the content
+    /// following the fingers (a positive <paramref name="dx"/> moves the view earlier), like
+    /// dragging the scrollbar. Does nothing when not zoomed in.
+    /// </summary>
+    private void PanStripChartByPixels(float dx)
+    {
+        float? dataMin = stripChartDrawable.DataMinX;
+        float? dataMax = stripChartDrawable.DataMaxX;
+        float? zoomMin = stripChartDrawable.ZoomMinX;
+        float? zoomMax = stripChartDrawable.ZoomMaxX;
+        if (!dataMin.HasValue || !dataMax.HasValue || !zoomMin.HasValue || !zoomMax.HasValue)
         {
             return;
         }
-        // scrolling up (content moving up, as with the Windows wheel turned away) zooms in
-        float factor = MathF.Pow(WheelZoomFactor, -dy / ScrollPointsPerZoomStep);
-        ZoomStripChartAroundPixel((float)recognizer.LocationInView(view).X, factor);
+        float width = zoomMax.Value - zoomMin.Value;
+        if (width <= 0 || width >= dataMax.Value - dataMin.Value - 0.0001f)
+        {
+            return;
+        }
+        // axis units per pixel: the window width over the plot area's pixel width (the
+        // out-of-range values clamp to the plot's left/right edges as last drawn)
+        float? left = stripChartDrawable.TimeToPixelX(float.MinValue);
+        float? right = stripChartDrawable.TimeToPixelX(float.MaxValue);
+        if (!left.HasValue || !right.HasValue || right.Value <= left.Value)
+        {
+            return;
+        }
+        float axisPerPixel = width / (right.Value - left.Value);
+
+        float newMin = Math.Clamp(zoomMin.Value - dx * axisPerPixel, dataMin.Value, dataMax.Value - width);
+        if (newMin == zoomMin.Value)
+        {
+            return;
+        }
+        stripChartDrawable.ZoomMinX = newMin;
+        stripChartDrawable.ZoomMaxX = newMin + width;
+        ApplyTimeRangeFilter(newMin, newMin + width);
+        suppressScrollBarEvent = true;
+        StripChartScrollBar.Value = Math.Clamp(newMin, StripChartScrollBar.Minimum, StripChartScrollBar.Maximum);
+        suppressScrollBarEvent = false;
+        RefreshCharts();
     }
-#endif
 
     private const float WheelZoomFactor = 1.25f;
 
