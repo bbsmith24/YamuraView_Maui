@@ -553,6 +553,29 @@ namespace YamuraView.Core
             run.channels[name].AddPoint(time, value);
         }
 
+        /// <summary>
+        /// Reads the 8 bytes after the timestamp of an OBD-II reading - 0xA0 (hardwired node) and 0xB0
+        /// (Bluetooth node) share the layout: mode, PID, byte count, raw reply bytes A-D, and a last
+        /// byte (responding ECU on 0xA0, reserved on 0xB0) - and adds the decoded value to its OBD channel.
+        /// </summary>
+        private static void ReadObdReading(BinaryReader inFile, RunData run, string runName, float absTime)
+        {
+            byte mode = inFile.ReadByte();
+            byte pid = inFile.ReadByte();
+            byte byteCount = inFile.ReadByte();
+            byte[] data = inFile.ReadBytes(4);
+            inFile.ReadByte(); // ECU (0xA0) / reserved (0xB0)
+            if (data.Length < 4)
+            {
+                throw new EndOfStreamException();
+            }
+            if (byteCount > 0)
+            {
+                var obd = ObdPids.Decode(mode, pid, byteCount, data);
+                AddGroupPoint(run, runName, "OBD", obd.Name, obd.Description, absTime, obd.Value);
+            }
+        }
+
         static readonly string[] TpmsWheelNames = { "FL", "FR", "RL", "RR" };
         const byte TpmsFlagAlarm = 0x01;
         const byte TpmsFlagNoTemp = 0x02;
@@ -822,14 +845,34 @@ namespace YamuraView.Core
                             AddEnginePoint(dataLogger.runData[runIdx], runName, "RPM", "Engine RPM", absTime, rpm);
                             AddEnginePoint(dataLogger.runData[runIdx], runName, "Shift", "Shift light (0 off, 1 shift, 2 redline)", absTime, shiftState);
                         }
-                        // CAN interface (0xA0)
-                        else if (recordType == 0xA0)
+                        // hardwired OBD-II node (YamuraNode_OBDII) - two 12-byte records starting with the
+                        // timestamp: 0xA0 OBD-II reading (same layout as the Bluetooth node's 0xB0, the last
+                        // byte is the responding ECU instead of reserved), 0xA1 status
+                        else if ((recordType == 0xA0) || (recordType == 0xA1))
                         {
                             absTime_uint = inFile.ReadUInt32();
                             absTime = absTime_uint / 1000.0F;
                             offsetTime = offsetTime < 0.0F ? absTime : offsetTime;
                             absTime -= offsetTime;
                             dataLogger.runData[runIdx].channels["Time"].AddPoint(absTime, absTime);
+                            RunData run = dataLogger.runData[runIdx];
+                            if (recordType == 0xA0)
+                            {
+                                ReadObdReading(inFile, run, runName, absTime);
+                            }
+                            else
+                            {
+                                // state, supported PIDs, requests and replies in the last second, send failures, reserved
+                                byte state = inFile.ReadByte();
+                                inFile.ReadByte(); // configured PIDs the car supports - fixed for the session
+                                inFile.ReadUInt16(); // requests - replies is the useful rate
+                                ushort replies = inFile.ReadUInt16();
+                                byte sendFailures = inFile.ReadByte();
+                                inFile.ReadByte(); // reserved
+                                AddGroupPoint(run, runName, "OBD", "OBD-State", "OBD-II link (0 starting, 1 polling, 2 car not answering)", absTime, state);
+                                AddGroupPoint(run, runName, "OBD", "OBD-Rate", "OBD-II replies per second", absTime, replies);
+                                AddGroupPoint(run, runName, "OBD", "OBD-SendFail", "OBD-II requests not sent in the last second (no ACK on the car bus)", absTime, sendFailures);
+                            }
                         }
                         // Bluetooth node (YamuraNode_BT) - three 12-byte records, all starting with the timestamp:
                         // 0xB0 OBD-II reading, 0xB1 TPMS reading, 0xB2 link status
@@ -843,21 +886,7 @@ namespace YamuraView.Core
                             RunData run = dataLogger.runData[runIdx];
                             if (recordType == 0xB0)
                             {
-                                // mode, PID, byte count, raw reply bytes A-D, reserved
-                                byte mode = inFile.ReadByte();
-                                byte pid = inFile.ReadByte();
-                                byte byteCount = inFile.ReadByte();
-                                byte[] data = inFile.ReadBytes(4);
-                                inFile.ReadByte(); // reserved
-                                if (data.Length < 4)
-                                {
-                                    throw new EndOfStreamException();
-                                }
-                                if (byteCount > 0)
-                                {
-                                    var obd = ObdPids.Decode(mode, pid, byteCount, data);
-                                    AddGroupPoint(run, runName, "OBD", obd.Name, obd.Description, absTime, obd.Value);
-                                }
+                                ReadObdReading(inFile, run, runName, absTime);
                             }
                             else if (recordType == 0xB1)
                             {
