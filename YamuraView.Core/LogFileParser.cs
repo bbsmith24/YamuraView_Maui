@@ -576,6 +576,13 @@ namespace YamuraView.Core
             }
         }
 
+        /// <summary>
+        /// YL5 record type for a length-prefixed record: CAN id, length, payload. Every other record
+        /// type has a fixed size known here; this one carries its size, so it can be skipped when its
+        /// CAN id isn't decoded. Written by the hub's LogWriteRecord().
+        /// </summary>
+        public const byte VariableRecordType = 0xE0;
+
         static readonly string[] TpmsWheelNames = { "FL", "FR", "RL", "RR" };
         const byte TpmsFlagAlarm = 0x01;
         const byte TpmsFlagNoTemp = 0x02;
@@ -601,6 +608,8 @@ namespace YamuraView.Core
             string channelName;
             List<float> timestamps = new List<float> { 0.0F };
             GpsUtcAnchorEstimator utcAnchor = new();
+            // length-prefixed records whose CAN id this version doesn't decode: id -> count
+            SortedDictionary<byte, int> skippedVariableRecords = new();
 
             StringBuilder errStr = new StringBuilder();
 
@@ -929,6 +938,26 @@ namespace YamuraView.Core
                                 AddGroupPoint(run, runName, "BT", "BT-Alive", "Bluetooth co-processor running (0 no, 1 yes)", absTime, espAlive);
                             }
                         }
+                        // length-prefixed record (0xE0): CAN id, length, payload. Its size is in the record, so
+                        // a CAN id this version doesn't decode is skipped without losing the place in the file
+                        else if (recordType == VariableRecordType)
+                        {
+                            byte canId = inFile.ReadByte();
+                            byte length = inFile.ReadByte();
+                            byte[] payload = inFile.ReadBytes(length);
+                            if (payload.Length < length)
+                            {
+                                throw new EndOfStreamException();
+                            }
+                            switch (canId)
+                            {
+                                // decoders for length-prefixed messages go here, by CAN id
+                                default:
+                                    skippedVariableRecords.TryGetValue(canId, out int skipped);
+                                    skippedVariableRecords[canId] = skipped + 1;
+                                    break;
+                            }
+                        }
                         // unknown message - ignored
                         if (!timestamps.Contains(absTime))
                         {
@@ -951,6 +980,11 @@ namespace YamuraView.Core
             }
 
             dataLogger.runData[runIdx].GpsUtcOffsetSeconds = utcAnchor.Estimate();
+
+            foreach (var skipped in skippedVariableRecords)
+            {
+                AppendParseError(errStr, $"ReadYL5File: {fileName}: skipped {skipped.Value} record(s) from CAN id 0x{skipped.Key:X2} - not supported by this version of YamuraView");
+            }
 
             // interpolate for all times between GPS distance points - actual GPS distance points at
             // 10Hz are sparse compared to sensor data
