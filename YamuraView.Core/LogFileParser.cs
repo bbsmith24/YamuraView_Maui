@@ -543,6 +543,22 @@ namespace YamuraView.Core
             run.channels[name].AddPoint(time, value);
         }
 
+        /// <summary>Adds a point to a channel in <paramref name="group"/>, creating the channel on first use.</summary>
+        private static void AddGroupPoint(RunData run, string runName, string group, string name, string description, float time, float value)
+        {
+            if (!run.channels.ContainsKey(name))
+            {
+                run.AddChannel(name, description, group, runName, 1.0F);
+            }
+            run.channels[name].AddPoint(time, value);
+        }
+
+        static readonly string[] TpmsWheelNames = { "FL", "FR", "RL", "RR" };
+        const byte TpmsFlagAlarm = 0x01;
+        const byte TpmsFlagNoTemp = 0x02;
+        const byte TpmsFlagNoBattery = 0x04;
+        const float KpaToPsi = 0.1450377F;
+
         /// <summary>
         /// Reads a YamuraLog v7 CAN (YL5) file into <paramref name="dataLogger"/>. Returns any
         /// non-fatal parse warnings collected while reading. (Automatic GPS/time alignment
@@ -814,6 +830,75 @@ namespace YamuraView.Core
                             offsetTime = offsetTime < 0.0F ? absTime : offsetTime;
                             absTime -= offsetTime;
                             dataLogger.runData[runIdx].channels["Time"].AddPoint(absTime, absTime);
+                        }
+                        // Bluetooth node (YamuraNode_BT) - three 12-byte records, all starting with the timestamp:
+                        // 0xB0 OBD-II reading, 0xB1 TPMS reading, 0xB2 link status
+                        else if ((recordType >= 0xB0) && (recordType <= 0xB2))
+                        {
+                            absTime_uint = inFile.ReadUInt32();
+                            absTime = absTime_uint / 1000.0F;
+                            offsetTime = offsetTime < 0.0F ? absTime : offsetTime;
+                            absTime -= offsetTime;
+                            dataLogger.runData[runIdx].channels["Time"].AddPoint(absTime, absTime);
+                            RunData run = dataLogger.runData[runIdx];
+                            if (recordType == 0xB0)
+                            {
+                                // mode, PID, byte count, raw reply bytes A-D, reserved
+                                byte mode = inFile.ReadByte();
+                                byte pid = inFile.ReadByte();
+                                byte byteCount = inFile.ReadByte();
+                                byte[] data = inFile.ReadBytes(4);
+                                inFile.ReadByte(); // reserved
+                                if (data.Length < 4)
+                                {
+                                    throw new EndOfStreamException();
+                                }
+                                if (byteCount > 0)
+                                {
+                                    var obd = ObdPids.Decode(mode, pid, byteCount, data);
+                                    AddGroupPoint(run, runName, "OBD", obd.Name, obd.Description, absTime, obd.Value);
+                                }
+                            }
+                            else if (recordType == 0xB1)
+                            {
+                                // wheel, flags, pressure (0.1 kPa), temperature (0.1 C), battery %, RSSI
+                                byte wheel = inFile.ReadByte();
+                                byte flags = inFile.ReadByte();
+                                ushort pressure = inFile.ReadUInt16();
+                                short temperature = inFile.ReadInt16();
+                                byte battery = inFile.ReadByte();
+                                inFile.ReadSByte(); // RSSI - not a channel
+                                if (wheel < TpmsWheelNames.Length)
+                                {
+                                    string prefix = "TPMS-" + TpmsWheelNames[wheel];
+                                    string where = TpmsWheelNames[wheel] + " tire";
+                                    AddGroupPoint(run, runName, "TPMS", prefix + "-Pressure", where + " pressure (psi)", absTime, pressure / 10.0F * KpaToPsi);
+                                    if ((flags & TpmsFlagNoTemp) == 0)
+                                    {
+                                        AddGroupPoint(run, runName, "TPMS", prefix + "-Temp", where + " sensor temperature (F)", absTime, temperature / 10.0F * 9.0F / 5.0F + 32.0F);
+                                    }
+                                    if ((flags & TpmsFlagNoBattery) == 0)
+                                    {
+                                        AddGroupPoint(run, runName, "TPMS", prefix + "-Battery", where + " sensor battery (%)", absTime, battery);
+                                    }
+                                    AddGroupPoint(run, runName, "TPMS", prefix + "-Alarm", where + " sensor alarm (0 none, 1 alarm)", absTime, (flags & TpmsFlagAlarm) != 0 ? 1 : 0);
+                                }
+                            }
+                            else
+                            {
+                                // OBD state, OBD RSSI, wheels heard (bit per wheel), ESP32 alive,
+                                // OBD requests and replies in the last second
+                                byte obdState = inFile.ReadByte();
+                                inFile.ReadSByte(); // OBD RSSI - not a channel
+                                byte tpmsSeen = inFile.ReadByte();
+                                byte espAlive = inFile.ReadByte();
+                                inFile.ReadUInt16(); // OBD requests - replies is the useful rate
+                                ushort obdReplies = inFile.ReadUInt16();
+                                AddGroupPoint(run, runName, "BT", "BT-OBD-State", "OBD link (0 off, 1 searching, 2 init, 3 polling, 4 car not answering)", absTime, obdState);
+                                AddGroupPoint(run, runName, "BT", "BT-OBD-Rate", "OBD replies per second", absTime, obdReplies);
+                                AddGroupPoint(run, runName, "BT", "BT-TPMS-Seen", "TPMS wheels heard in the last minute (bits: 1 FL, 2 FR, 4 RL, 8 RR)", absTime, tpmsSeen);
+                                AddGroupPoint(run, runName, "BT", "BT-Alive", "Bluetooth co-processor running (0 no, 1 yes)", absTime, espAlive);
+                            }
                         }
                         // unknown message - ignored
                         if (!timestamps.Contains(absTime))
