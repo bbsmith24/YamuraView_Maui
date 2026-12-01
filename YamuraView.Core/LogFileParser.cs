@@ -583,6 +583,40 @@ namespace YamuraView.Core
         /// </summary>
         public const byte VariableRecordType = 0xE0;
 
+        const int AdMaskHeaderSize = 7;
+        const int AdPorts = 8;
+
+        /// <summary>
+        /// A2D node mask message: timestamp (4), analog mask, digital mask, digital bits, then 2 bytes
+        /// per analog port in port order. Bit n of each mask is port n. Adds AD&lt;node&gt;-D&lt;port&gt; for
+        /// digital ports and AD&lt;node&gt;-A&lt;port&gt; for analog ports (raw ADC counts). Ports whose
+        /// values are missing from a short payload are skipped.
+        /// </summary>
+        private static void ReadAdMaskMessage(byte[] payload, int node, RunData run, string runName, float absTime)
+        {
+            byte analogMask = payload[4];
+            byte digitalMask = payload[5];
+            byte digitalBits = payload[6];
+            int offset = AdMaskHeaderSize;
+            for (int port = 0; port < AdPorts; port++)
+            {
+                int bit = 1 << port;
+                if ((digitalMask & bit) != 0)
+                {
+                    AddGroupPoint(run, runName, "D", $"AD{node}-D{port}", $"A2D node {node} port {port}, digital", absTime, (digitalBits & bit) != 0 ? 1 : 0);
+                }
+                else if ((analogMask & bit) != 0)
+                {
+                    if (offset + 2 > payload.Length)
+                    {
+                        break;
+                    }
+                    AddGroupPoint(run, runName, "A2D", $"AD{node}-A{port}", $"A2D node {node} port {port}, analog (raw counts)", absTime, BitConverter.ToUInt16(payload, offset));
+                    offset += 2;
+                }
+            }
+        }
+
         static readonly string[] TpmsWheelNames = { "FL", "FR", "RL", "RR" };
         const byte TpmsFlagAlarm = 0x01;
         const byte TpmsFlagNoTemp = 0x02;
@@ -951,7 +985,15 @@ namespace YamuraView.Core
                             }
                             switch (canId)
                             {
-                                // decoders for length-prefixed messages go here, by CAN id
+                                // A2D node mask message (CAN 0x30-0x3F, low nibble = node number)
+                                case >= 0x30 and <= 0x3F when payload.Length >= AdMaskHeaderSize:
+                                    absTime_uint = BitConverter.ToUInt32(payload, 0);
+                                    absTime = absTime_uint / 1000.0F;
+                                    offsetTime = offsetTime < 0.0F ? absTime : offsetTime;
+                                    absTime -= offsetTime;
+                                    dataLogger.runData[runIdx].channels["Time"].AddPoint(absTime, absTime);
+                                    ReadAdMaskMessage(payload, canId - 0x30, dataLogger.runData[runIdx], runName, absTime);
+                                    break;
                                 default:
                                     skippedVariableRecords.TryGetValue(canId, out int skipped);
                                     skippedVariableRecords[canId] = skipped + 1;
