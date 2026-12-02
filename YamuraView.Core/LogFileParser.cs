@@ -54,6 +54,7 @@ namespace YamuraView.Core
         {
             string inputStr;
             int runIdx = 0;
+            int firstNewRun = dataLogger.runData.Count;
             float priorLatVal = 0.0F;
             float priorLongVal = 0.0F;
             float latVal = 0.0F;
@@ -188,6 +189,11 @@ namespace YamuraView.Core
             }
             readTemp.Close();
             File.Delete(tempLogFile);
+            // only runs this file added - an earlier run must not be overridden (scaled) twice
+            for (int newRun = firstNewRun; newRun < dataLogger.runData.Count; newRun++)
+            {
+                ApplyChannelOverrides(dataLogger.runData[newRun]);
+            }
             return "";
         }
 
@@ -274,6 +280,7 @@ namespace YamuraView.Core
                 }
             }
             AddTotalGChannel(dataLogger.runData[runIdx]);
+            ApplyChannelOverrides(dataLogger.runData[runIdx]);
             return errStr.ToString();
         }
 
@@ -510,6 +517,7 @@ namespace YamuraView.Core
                 inFile.Close();
             }
 
+            ApplyChannelOverrides(dataLogger.runData[runIdx]);
             return errStr.ToString();
         }
 
@@ -583,6 +591,49 @@ namespace YamuraView.Core
         /// </summary>
         public const byte VariableRecordType = 0xE0;
 
+        /// <summary>
+        /// The active channel profile's overrides - raw channel id (as the parser names a channel
+        /// without metadata: AD0-A6, A2D_3, RPM ...) -> name, units and scaling. Applied to every log
+        /// read, winning over a log's own metadata. Empty for none.
+        /// </summary>
+        public IReadOnlyDictionary<string, ChannelSetup> ChannelOverrides { get; set; } = new Dictionary<string, ChannelSetup>();
+
+        /// <summary>
+        /// Renames and rescales the channels of <paramref name="run"/> that have an override - for
+        /// channels named as they are created (A2D mask ports, listed in <paramref name="alreadyApplied"/>)
+        /// this is skipped. A name already taken gets the raw id added, "Throttle (A2D_3)".
+        /// </summary>
+        public void ApplyChannelOverrides(RunData run, ICollection<string>? alreadyApplied = null)
+        {
+            foreach ((string rawId, ChannelSetup setup) in ChannelOverrides)
+            {
+                if ((alreadyApplied != null && alreadyApplied.Contains(rawId)) ||
+                    !run.channels.TryGetValue(rawId, out DataChannel? channel))
+                {
+                    continue;
+                }
+                string name = setup.Name.Length > 0 ? setup.Name : rawId;
+                if (name != rawId && run.channels.ContainsKey(name))
+                {
+                    name = $"{setup.Name} ({rawId})";
+                }
+                run.channels.Remove(rawId);
+                run.channelRanges.Remove(rawId);
+                string description = (setup.Name.Length > 0 ? setup.Name : rawId) +
+                                     (setup.Units.Length > 0 ? $" ({setup.Units})" : "") + $" - {rawId}";
+                run.AddChannel(name, description, channel.ChannelSource, run.runName, channel.ChannelScale);
+                if (name != rawId)
+                {
+                    run.RawChannelIds[name] = rawId;
+                }
+                DataChannel renamed = run.channels[name];
+                foreach (KeyValuePair<float, float> point in channel.dataPoints)
+                {
+                    renamed.AddPoint(point.Key, setup.Apply(point.Value));
+                }
+            }
+        }
+
         const int AdMaskHeaderSize = 7;
         const int AdPorts = 8;
         /// <summary>CAN id of the hub's own length-prefixed records: metadata text lines.</summary>
@@ -593,14 +644,14 @@ namespace YamuraView.Core
         /// raw id (AD0-A6). Decided the first time the port is seen; a configured name that is already
         /// taken (by another port or another channel) gets the raw id added, "Throttle (AD1-A4)".
         /// </summary>
-        private static string AdChannelName(string rawId, RunData run, IDictionary<string, ChannelSetup> setups, IDictionary<string, string> names)
+        private static string AdChannelName(string rawId, RunData run, ChannelSetup? setup, IDictionary<string, string> names)
         {
             if (names.TryGetValue(rawId, out string? name))
             {
                 return name;
             }
             name = rawId;
-            if (setups.TryGetValue(rawId, out ChannelSetup? setup) && setup.Name.Length > 0)
+            if (setup != null && setup.Name.Length > 0)
             {
                 name = setup.Name;
                 if (run.channels.ContainsKey(name) || names.Values.Contains(name))
@@ -609,6 +660,10 @@ namespace YamuraView.Core
                 }
             }
             names[rawId] = name;
+            if (name != rawId)
+            {
+                run.RawChannelIds[name] = rawId;
+            }
             return name;
         }
 
@@ -619,9 +674,13 @@ namespace YamuraView.Core
         /// otherwise AD&lt;node&gt;-D&lt;port&gt; (0/1) and AD&lt;node&gt;-A&lt;port&gt; (raw ADC counts). Ports
         /// whose values are missing from a short payload are skipped.
         /// </summary>
-        private static void ReadAdMaskMessage(byte[] payload, int node, RunData run, string runName, float absTime,
-                                              IDictionary<string, ChannelSetup> setups, IDictionary<string, string> names)
+        private void ReadAdMaskMessage(byte[] payload, int node, RunData run, string runName, float absTime,
+                                       IDictionary<string, ChannelSetup> setups, IDictionary<string, string> names)
         {
+            // an override from the active channel profile wins over the log's own metadata
+            ChannelSetup? SetupFor(string rawId) =>
+                ChannelOverrides.TryGetValue(rawId, out ChannelSetup? overrideSetup) ? overrideSetup
+                : setups.TryGetValue(rawId, out ChannelSetup? metadataSetup) ? metadataSetup : null;
             byte analogMask = payload[4];
             byte digitalMask = payload[5];
             byte digitalBits = payload[6];
@@ -632,9 +691,9 @@ namespace YamuraView.Core
                 if ((digitalMask & bit) != 0)
                 {
                     string rawId = $"AD{node}-D{port}";
-                    setups.TryGetValue(rawId, out ChannelSetup? setup);
+                    ChannelSetup? setup = SetupFor(rawId);
                     string description = setup != null ? setup.Describe(node, port) : $"A2D node {node} port {port}, digital";
-                    AddGroupPoint(run, runName, "D", AdChannelName(rawId, run, setups, names), description, absTime, (digitalBits & bit) != 0 ? 1 : 0);
+                    AddGroupPoint(run, runName, "D", AdChannelName(rawId, run, setup, names), description, absTime, (digitalBits & bit) != 0 ? 1 : 0);
                 }
                 else if ((analogMask & bit) != 0)
                 {
@@ -645,9 +704,9 @@ namespace YamuraView.Core
                     string rawId = $"AD{node}-A{port}";
                     float value = BitConverter.ToUInt16(payload, offset);
                     offset += 2;
-                    setups.TryGetValue(rawId, out ChannelSetup? setup);
+                    ChannelSetup? setup = SetupFor(rawId);
                     string description = setup != null ? setup.Describe(node, port) : $"A2D node {node} port {port}, analog (raw counts)";
-                    AddGroupPoint(run, runName, "A2D", AdChannelName(rawId, run, setups, names), description, absTime, setup != null ? setup.Apply(value) : value);
+                    AddGroupPoint(run, runName, "A2D", AdChannelName(rawId, run, setup, names), description, absTime, setup != null ? setup.Apply(value) : value);
                 }
             }
         }
@@ -1163,6 +1222,8 @@ namespace YamuraView.Core
             //AlignGPS(dataLogger);
             //AlignTime(dataLogger);
 
+            // A2D mask ports took their overrides as they were created
+            ApplyChannelOverrides(dataLogger.runData[runIdx], adChannelNames.Keys);
             return errStr.ToString();
         }
 

@@ -104,6 +104,9 @@ public partial class MainPage : ContentPage
     // charts by reference - mutated in place on settings save so the drawables' fingerprints
     // pick up the change; raw data is never modified
     private readonly Dictionary<string, ChannelFilterSettings> channelFilters = new();
+    // channel names/scaling profiles (Channels > Channel Setup) - the active one is handed to the
+    // parser and applied to logs as they are opened; kept in the config file
+    private ChannelProfiles channelProfiles = new();
 
     // runs that have already been given their one-time default selections - loading more
     // files must never change checkboxes for runs that are already in this set
@@ -1452,9 +1455,13 @@ public partial class MainPage : ContentPage
         const string stripChart = "Strip Chart Channels";
         const string trackMap = "Track Map Channels";
         const string tractionCircle = "Traction Circle Channels";
-        string choice = await DisplayActionSheetAsync("Channels", "Cancel", null, stripChart, trackMap, tractionCircle);
+        const string channelSetup = "Channel Setup (names, scaling)";
+        string choice = await DisplayActionSheetAsync("Channels", "Cancel", null, stripChart, trackMap, tractionCircle, channelSetup);
         switch (choice)
         {
+            case channelSetup:
+                await OpenChannelSetupAsync();
+                break;
             case stripChart:
                 OnSelectStripChartChannelsClicked(sender, e);
                 break;
@@ -2108,6 +2115,29 @@ public partial class MainPage : ContentPage
         RefreshCharts();
     }
 
+    /// <summary>
+    /// Channel Setup page - edits the channel profiles; on save the active profile goes to the parser
+    /// (for logs opened from then on) and the profiles to the config file.
+    /// </summary>
+    private async Task OpenChannelSetupAsync()
+    {
+        // channels of the loaded runs as (raw id, current name), offered by Add Channel
+        List<(string RawId, string CurrentName)> known = dataLogger.runData
+            .SelectMany(run => run.channels.Keys
+                .Where(name => name != "Time")
+                .Select(name => (run.RawChannelIds.TryGetValue(name, out string? raw) ? raw : name, name)))
+            .Distinct()
+            .ToList();
+        ChannelSetupPage page = new(channelProfiles.Clone(), known, updated =>
+        {
+            channelProfiles = updated;
+            parser.ChannelOverrides = channelProfiles.ActiveOverrides;
+            AppLogger.Log($"Channel setup saved: {channelProfiles.Profiles.Count} profile(s), active \"{channelProfiles.ActiveProfile}\"");
+            SaveConfig();
+        });
+        await Navigation.PushModalAsync(page);
+    }
+
     private async void OnSettingsClicked(object? sender, EventArgs e)
     {
         SettingsPage page = new(
@@ -2564,6 +2594,9 @@ public partial class MainPage : ContentPage
                 }
             }
 
+            channelProfiles = ChannelProfiles.FromXml(root.Element("ChannelProfiles"));
+            parser.ChannelOverrides = channelProfiles.ActiveOverrides;
+
             XElement? stripChart = root.Element("StripChart");
             if (stripChart != null)
             {
@@ -2722,6 +2755,7 @@ public partial class MainPage : ContentPage
                             new XAttribute("Name", kv.Key),
                             new XAttribute("Type", kv.Value.Type.ToString()),
                             new XAttribute("Window", kv.Value.WindowSize)))),
+                    channelProfiles.ToXml(),
                     new XElement("StripChart",
                         new XAttribute("XAxis", stripChartXAxis),
                         new XAttribute("DisplayMode", stripChartDisplayMode.ToString()),

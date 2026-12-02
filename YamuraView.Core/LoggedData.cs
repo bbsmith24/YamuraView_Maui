@@ -92,6 +92,11 @@ namespace YamuraView.Core
     {
         public Dictionary<string, float[]> channelRanges = new Dictionary<string, float[]>();
         public Dictionary<string, DataChannel> channels = new Dictionary<string, DataChannel>();
+        /// <summary>
+        /// Channel name -> raw channel id, for channels named from a log's metadata or a channel
+        /// profile ("Brake Pressure" -> "AD0-A6"). A channel that isn't here is its own raw id.
+        /// </summary>
+        public Dictionary<string, string> RawChannelIds { get; } = new Dictionary<string, string>();
         public string dateStr = "";
         public string timeStr = "";
         public string fileName = "";
