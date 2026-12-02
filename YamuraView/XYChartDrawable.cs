@@ -25,6 +25,15 @@ public class XYChartDrawable : IDrawable
     public bool EqualScale { get; set; }
     public ISet<string> SelectedRuns { get; set; } = new HashSet<string>();
 
+    /// <summary>
+    /// Runs hidden from every chart (Files > Show / Hide Runs) - not drawn even when selected; the
+    /// selection is kept, so showing the run again brings it back.
+    /// </summary>
+    public ISet<string>? HiddenRuns { get; set; }
+
+    private bool IsShown(RunData run) =>
+        SelectedRuns.Contains(run.runName) && !(HiddenRuns?.Contains(run.runName) ?? false);
+
     /// <summary>Whether this chart's traces draw as connected lines or individual points - set
     /// independently per chart, not shared with the Strip Chart or the other XY chart.</summary>
     public ChartDisplayMode DisplayMode { get; set; } = ChartDisplayMode.Line;
@@ -218,7 +227,7 @@ public class XYChartDrawable : IDrawable
         hash.Add(SelectedRuns.Count);
         foreach (RunData run in DataLogger.runData)
         {
-            if (!SelectedRuns.Contains(run.runName))
+            if (!IsShown(run))
             {
                 continue;
             }
@@ -256,7 +265,7 @@ public class XYChartDrawable : IDrawable
         for (int runIdx = 0; runIdx < DataLogger.runData.Count; runIdx++)
         {
             RunData run = DataLogger.runData[runIdx];
-            if (!SelectedRuns.Contains(run.runName) ||
+            if (!IsShown(run) ||
                 !run.channels.TryGetValue(XChannel, out DataChannel? xChan) ||
                 !run.channels.TryGetValue(YChannel, out DataChannel? yChan) ||
                 xChan.DataPoints.Count == 0 || yChan.DataPoints.Count == 0)

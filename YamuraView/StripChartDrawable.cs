@@ -21,6 +21,15 @@ public class StripChartDrawable : IDrawable
     public string XAxisChannel { get; set; } = TimeAxis;
     public ISet<(string RunName, string ChannelName)> SelectedSeries { get; set; } = new HashSet<(string, string)>();
 
+    /// <summary>
+    /// Runs hidden from every chart (Files > Show / Hide Runs) - none of their channels are drawn,
+    /// but their selections are kept, so showing the run again brings the same channels back.
+    /// </summary>
+    public ISet<string>? HiddenRuns { get; set; }
+
+    private bool IsShown(RunData run, string channelName) =>
+        SelectedSeries.Contains((run.runName, channelName)) && !(HiddenRuns?.Contains(run.runName) ?? false);
+
     /// <summary>X-axis value to draw the vertical cursor line at; null hides it.</summary>
     public float? CursorTime { get; set; }
 
@@ -214,6 +223,7 @@ public class StripChartDrawable : IDrawable
         foreach (RunData run in DataLogger.runData)
         {
             hash.Add(run.runName);
+            hash.Add(HiddenRuns?.Contains(run.runName) ?? false);   // hiding a run also drops its track lines
             hash.Add(run.TimeOffset);
             hash.Add(run.DistanceOffset);
             if (run.channels.TryGetValue(XAxisChannel, out DataChannel? axisChannel))
@@ -222,7 +232,7 @@ public class StripChartDrawable : IDrawable
             }
             foreach ((string channelName, DataChannel channel) in run.channels)
             {
-                if (SelectedSeries.Contains((run.runName, channelName)))
+                if (IsShown(run, channelName))
                 {
                     hash.Add(channelName);
                     hash.Add(channel); // identity: a recalculated channel (e.g. TotalG) is a new object
@@ -280,7 +290,7 @@ public class StripChartDrawable : IDrawable
 
             foreach ((string channelName, DataChannel yChan) in run.channels)
             {
-                if (!SelectedSeries.Contains((run.runName, channelName)) || yChan.DataPoints.Count == 0)
+                if (!IsShown(run, channelName) || yChan.DataPoints.Count == 0)
                 {
                     continue;
                 }
@@ -888,6 +898,10 @@ public class StripChartDrawable : IDrawable
         Dictionary<TrackLine, List<float>> perLine = new();
         foreach (RunData run in DataLogger.runData)
         {
+            if (HiddenRuns?.Contains(run.runName) ?? false)
+            {
+                continue;
+            }
             foreach (LineCrossing crossing in TrackMapGeometry.FindCrossings(run, map))
             {
                 float? axisX;

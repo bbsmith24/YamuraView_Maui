@@ -110,6 +110,9 @@ public partial class MainPage : ContentPage
     // the active profile's per-channel Strip Chart colors (all runs; a per-run override still wins) -
     // rebuilt by ApplyProfileDisplaySettings, not saved separately (the profile holds them)
     private readonly Dictionary<string, Color> profileChannelColors = new();
+    // runs hidden from every chart (Files > Show / Hide Runs); their channel selections are kept so
+    // showing a run again restores it. For this session only - not saved
+    private readonly HashSet<string> hiddenRuns = new();
 
     // runs that have already been given their one-time default selections - loading more
     // files must never change checkboxes for runs that are already in this set
@@ -149,6 +152,7 @@ public partial class MainPage : ContentPage
         {
             DataLogger = dataLogger,
             SelectedSeries = stripChartSelection,
+            HiddenRuns = hiddenRuns,
             XAxisChannel = stripChartXAxis,
             ChannelGraphIndex = stripChartChannelGraphIndex,
             ChannelColorOverride = stripChartChannelColorOverride,
@@ -172,6 +176,7 @@ public partial class MainPage : ContentPage
             GridSpacing = trackMapGridSpacing,
             GridSpacingUnit = trackMapGridUnit,
             SelectedRuns = trackMapSelectedRuns,
+            HiddenRuns = hiddenRuns,
             DisplayMode = trackMapDisplayMode,
             RunColorOverride = trackMapRunColor,
             InvertedRuns = trackMapInvertedRuns,
@@ -188,6 +193,7 @@ public partial class MainPage : ContentPage
             EqualScale = true,
             ShowGReference = true,
             SelectedRuns = tractionCircleSelectedRuns,
+            HiddenRuns = hiddenRuns,
             DisplayMode = tractionCircleDisplayMode,
             CursorTrailPointCount = tractionCircleCursorTrailPoints,
             RunColorOverride = tractionCircleRunColor,
@@ -1169,7 +1175,7 @@ public partial class MainPage : ContentPage
     /// </summary>
     private void UpdateCursorEligibleRuns()
     {
-        HashSet<string> runNames = stripChartSelection.Select(s => s.RunName).ToHashSet();
+        HashSet<string> runNames = stripChartSelection.Select(s => s.RunName).Where(r => !hiddenRuns.Contains(r)).ToHashSet();
         trackMapDrawable.CursorEligibleRuns = runNames;
         tractionCircleDrawable.CursorEligibleRuns = runNames;
     }
@@ -1440,9 +1446,13 @@ public partial class MainPage : ContentPage
     {
         const string open = "Open (logs, track map, video)";
         const string trackMap = "Track Map";
-        string choice = await DisplayActionSheetAsync("Files", "Cancel", null, open, trackMap);
+        const string showHide = "Show / Hide Runs";
+        string choice = await DisplayActionSheetAsync("Files", "Cancel", null, open, trackMap, showHide);
         switch (choice)
         {
+            case showHide:
+                await OpenRunVisibilityAsync();
+                break;
             case open:
                 OnOpenAnyFilesClicked(sender, e);
                 break;
@@ -2072,6 +2082,7 @@ public partial class MainPage : ContentPage
         HashSet<string> names = new(runNames);
         dataLogger.runData.RemoveAll(r => names.Contains(r.runName));
         stripChartSelection.RemoveWhere(s => names.Contains(s.RunName));
+        hiddenRuns.ExceptWith(names);
         trackMapSelectedRuns.RemoveWhere(names.Contains);
         tractionCircleSelectedRuns.RemoveWhere(names.Contains);
         foreach ((string RunName, string ChannelName) key in
@@ -2117,6 +2128,36 @@ public partial class MainPage : ContentPage
         AppLogger.Log($"Removed run(s): {string.Join(", ", runNames)}");
         UpdateCursorEligibleRuns();
         RefreshCharts();
+    }
+
+    /// <summary>
+    /// Files > Show / Hide Runs: a check per loaded run; unchecked runs are hidden from every chart
+    /// (Strip Chart, Track Map, Traction Circle) without losing their channel selections. Each change
+    /// applies immediately.
+    /// </summary>
+    private async Task OpenRunVisibilityAsync()
+    {
+        if (dataLogger.runData.Count == 0)
+        {
+            await DisplayAlertAsync("Show / Hide Runs", "No runs loaded - open a log first.", "OK");
+            return;
+        }
+        RunVisibilityPage page = new(
+            dataLogger.runData.Select((run, idx) => (run.runName, ChartColors.ForRunIndex(idx), !hiddenRuns.Contains(run.runName))).ToList(),
+            (runName, visible) =>
+            {
+                if (visible)
+                {
+                    hiddenRuns.Remove(runName);
+                }
+                else
+                {
+                    hiddenRuns.Add(runName);
+                }
+                UpdateCursorEligibleRuns();
+                RefreshCharts();
+            });
+        await Navigation.PushModalAsync(page);
     }
 
     /// <summary>
