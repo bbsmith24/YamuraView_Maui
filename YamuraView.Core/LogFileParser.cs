@@ -585,14 +585,42 @@ namespace YamuraView.Core
 
         const int AdMaskHeaderSize = 7;
         const int AdPorts = 8;
+        /// <summary>CAN id of the hub's own length-prefixed records: metadata text lines.</summary>
+        const byte HubMetadataCanId = 0x10;
+
+        /// <summary>
+        /// Channel name for an A2D port: its configured name when the log's metadata has one, else the
+        /// raw id (AD0-A6). Decided the first time the port is seen; a configured name that is already
+        /// taken (by another port or another channel) gets the raw id added, "Throttle (AD1-A4)".
+        /// </summary>
+        private static string AdChannelName(string rawId, RunData run, IDictionary<string, ChannelSetup> setups, IDictionary<string, string> names)
+        {
+            if (names.TryGetValue(rawId, out string? name))
+            {
+                return name;
+            }
+            name = rawId;
+            if (setups.TryGetValue(rawId, out ChannelSetup? setup) && setup.Name.Length > 0)
+            {
+                name = setup.Name;
+                if (run.channels.ContainsKey(name) || names.Values.Contains(name))
+                {
+                    name = $"{setup.Name} ({rawId})";
+                }
+            }
+            names[rawId] = name;
+            return name;
+        }
 
         /// <summary>
         /// A2D node mask message: timestamp (4), analog mask, digital mask, digital bits, then 2 bytes
-        /// per analog port in port order. Bit n of each mask is port n. Adds AD&lt;node&gt;-D&lt;port&gt; for
-        /// digital ports and AD&lt;node&gt;-A&lt;port&gt; for analog ports (raw ADC counts). Ports whose
-        /// values are missing from a short payload are skipped.
+        /// per analog port in port order. Bit n of each mask is port n. Adds a channel per port in use,
+        /// named and scaled from the log's metadata when it has the port (see <see cref="ChannelSetup"/>),
+        /// otherwise AD&lt;node&gt;-D&lt;port&gt; (0/1) and AD&lt;node&gt;-A&lt;port&gt; (raw ADC counts). Ports
+        /// whose values are missing from a short payload are skipped.
         /// </summary>
-        private static void ReadAdMaskMessage(byte[] payload, int node, RunData run, string runName, float absTime)
+        private static void ReadAdMaskMessage(byte[] payload, int node, RunData run, string runName, float absTime,
+                                              IDictionary<string, ChannelSetup> setups, IDictionary<string, string> names)
         {
             byte analogMask = payload[4];
             byte digitalMask = payload[5];
@@ -603,7 +631,10 @@ namespace YamuraView.Core
                 int bit = 1 << port;
                 if ((digitalMask & bit) != 0)
                 {
-                    AddGroupPoint(run, runName, "D", $"AD{node}-D{port}", $"A2D node {node} port {port}, digital", absTime, (digitalBits & bit) != 0 ? 1 : 0);
+                    string rawId = $"AD{node}-D{port}";
+                    setups.TryGetValue(rawId, out ChannelSetup? setup);
+                    string description = setup != null ? setup.Describe(node, port) : $"A2D node {node} port {port}, digital";
+                    AddGroupPoint(run, runName, "D", AdChannelName(rawId, run, setups, names), description, absTime, (digitalBits & bit) != 0 ? 1 : 0);
                 }
                 else if ((analogMask & bit) != 0)
                 {
@@ -611,8 +642,12 @@ namespace YamuraView.Core
                     {
                         break;
                     }
-                    AddGroupPoint(run, runName, "A2D", $"AD{node}-A{port}", $"A2D node {node} port {port}, analog (raw counts)", absTime, BitConverter.ToUInt16(payload, offset));
+                    string rawId = $"AD{node}-A{port}";
+                    float value = BitConverter.ToUInt16(payload, offset);
                     offset += 2;
+                    setups.TryGetValue(rawId, out ChannelSetup? setup);
+                    string description = setup != null ? setup.Describe(node, port) : $"A2D node {node} port {port}, analog (raw counts)";
+                    AddGroupPoint(run, runName, "A2D", AdChannelName(rawId, run, setups, names), description, absTime, setup != null ? setup.Apply(value) : value);
                 }
             }
         }
@@ -644,6 +679,10 @@ namespace YamuraView.Core
             GpsUtcAnchorEstimator utcAnchor = new();
             // length-prefixed records whose CAN id this version doesn't decode: id -> count
             SortedDictionary<byte, int> skippedVariableRecords = new();
+            // A2D port names and scaling from the hub's metadata records (raw id "AD0-A6" -> setup),
+            // and the channel name each A2D port ended up with
+            Dictionary<string, ChannelSetup> channelSetups = new();
+            Dictionary<string, string> adChannelNames = new();
 
             StringBuilder errStr = new StringBuilder();
 
@@ -992,7 +1031,11 @@ namespace YamuraView.Core
                                     offsetTime = offsetTime < 0.0F ? absTime : offsetTime;
                                     absTime -= offsetTime;
                                     dataLogger.runData[runIdx].channels["Time"].AddPoint(absTime, absTime);
-                                    ReadAdMaskMessage(payload, canId - 0x30, dataLogger.runData[runIdx], runName, absTime);
+                                    ReadAdMaskMessage(payload, canId - 0x30, dataLogger.runData[runIdx], runName, absTime, channelSetups, adChannelNames);
+                                    break;
+                                // hub metadata - text lines, written when logging starts (ahead of the data)
+                                case HubMetadataCanId:
+                                    ChannelSetup.ParseMetadataLine(Encoding.UTF8.GetString(payload), channelSetups);
                                     break;
                                 default:
                                     skippedVariableRecords.TryGetValue(canId, out int skipped);
