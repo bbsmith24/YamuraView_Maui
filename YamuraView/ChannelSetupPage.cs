@@ -17,7 +17,17 @@ public sealed class ChannelSetupPage : ContentPage
     sealed class Row
     {
         public string Raw = "", Name = "", Units = "", RawMin = "", RawMax = "", Min = "", Max = "";
+        // display settings - index 0 of each picker is "not set"
+        public int Filter, Graph, Width;
+        public string Window = "9", Color = "";
     }
+
+    // display setting choices; index 0 = not set (the app's own setting is left alone)
+    static readonly string[] FilterChoices = { "-", "None", "Moving Average", "Median", "Savitzky-Golay" };
+    static readonly ChannelFilterType[] FilterTypes = { ChannelFilterType.None, ChannelFilterType.MovingAverage, ChannelFilterType.Median, ChannelFilterType.SavitzkyGolay };
+    static readonly string[] GraphChoices = { "-", "0", "1", "2", "3", "4", "5", "6", "7" };
+    static readonly float[] Widths = { 0.5f, 1f, 1.5f, 2f, 2.5f, 3f, 3.5f, 4f, 4.5f, 5f };
+    static readonly string[] WidthChoices = new[] { "-" }.Concat(Widths.Select(w => w.ToString("0.0", CultureInfo.CurrentCulture))).ToArray();
 
     readonly Dictionary<string, List<Row>> rows = new(StringComparer.OrdinalIgnoreCase);
     readonly IReadOnlyList<(string RawId, string CurrentName)> knownChannels;
@@ -47,7 +57,8 @@ public sealed class ChannelSetupPage : ContentPage
             Text = "Rename and scale channels when a log is opened. The raw id is the channel's name without " +
                    "setup: AD0-A6 (A2D node 0, port 6), A2D_3 (older logs), RPM ... Scaling maps raw values " +
                    "linearly, e.g. raw 102 - 921 to 0 - 2000 psi; leave it blank to keep raw values. " +
-                   "Settings here win over the names a log carries.",
+                   "Settings here win over the names a log carries. The display line (filter, Strip Chart graph, " +
+                   "line width, color) applies when the profile is loaded; \"-\" leaves the app's own setting alone.",
             FontSize = 13,
         };
         Label note = new()
@@ -136,6 +147,11 @@ public sealed class ChannelSetupPage : ContentPage
             RawMax = setup.Scaled ? Number(setup.RawMax) : "",
             Min = setup.Scaled ? Number(setup.Min) : "",
             Max = setup.Scaled ? Number(setup.Max) : "",
+            Filter = setup.FilterType != null ? Array.IndexOf(FilterTypes, setup.FilterType.Value) + 1 : 0,
+            Window = setup.FilterWindow.ToString(CultureInfo.CurrentCulture),
+            Graph = setup.GraphIndex != null ? setup.GraphIndex.Value + 1 : 0,
+            Width = setup.PenWidth != null ? Array.FindIndex(Widths, w => Math.Abs(w - setup.PenWidth.Value) < 0.01f) + 1 : 0,
+            Color = setup.Color ?? "",
         };
     }
 
@@ -217,7 +233,50 @@ public sealed class ChannelSetupPage : ContentPage
                 Field(row.Max, "max", 70, v => row.Max = v, Keyboard.Numeric),
             },
         };
-        return new VerticalStackLayout { Spacing = 4, Children = { nameLine, scaleLine } };
+
+        // display settings: filter, Strip Chart graph, line width, color - "-" leaves the app's setting alone
+        Picker Choice(string[] items, int selected, double width, Action<int> set)
+        {
+            Picker picker = new() { ItemsSource = items, SelectedIndex = Math.Clamp(selected, 0, items.Length - 1), WidthRequest = width };
+            picker.SelectedIndexChanged += (_, _) => set(Math.Max(picker.SelectedIndex, 0));
+            return picker;
+        }
+        Label Caption(string text) => new() { Text = text, FontSize = 13, VerticalOptions = LayoutOptions.Center, Margin = new Thickness(10, 0, 4, 0) };
+        Entry window = Field(row.Window, "9", 50, v => row.Window = v, Keyboard.Numeric);
+        window.IsEnabled = row.Filter > 1;
+        Picker filter = Choice(FilterChoices, row.Filter, 140, v => { row.Filter = v; window.IsEnabled = v > 1; });
+        Button colorSwatch = new() { WidthRequest = 44, HeightRequest = 30, BorderColor = Colors.Gray, BorderWidth = 1, Padding = 0 };
+        void ShowColor()
+        {
+            colorSwatch.BackgroundColor = row.Color.Length > 0 ? Microsoft.Maui.Graphics.Color.Parse(row.Color) : Colors.Transparent;
+            colorSwatch.Text = row.Color.Length > 0 ? "" : "-";
+        }
+        ShowColor();
+        colorSwatch.Clicked += async (_, _) =>
+        {
+            // the picker's Auto choice clears the profile color
+            ColorPickerPage picker = new(picked => { row.Color = picked.ToHex(); ShowColor(); }, () => { row.Color = ""; ShowColor(); });
+            await Navigation.PushModalAsync(picker);
+        };
+        FlexLayout displayLine = new()
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
+            Margin = new Thickness(118, 0, 0, 0),
+            Children =
+            {
+                new Label { Text = "Filter", FontSize = 13, VerticalOptions = LayoutOptions.Center, Margin = new Thickness(0, 0, 4, 0) },
+                filter,
+                window,
+                Caption("Graph"),
+                Choice(GraphChoices, row.Graph, 60, v => row.Graph = v),
+                Caption("Width"),
+                Choice(WidthChoices, row.Width, 70, v => row.Width = v),
+                Caption("Color"),
+                colorSwatch,
+            },
+        };
+        return new VerticalStackLayout { Spacing = 4, Children = { nameLine, scaleLine, displayLine } };
     }
 
     async void OnNewProfile(object? sender, EventArgs e)
@@ -332,6 +391,13 @@ public sealed class ChannelSetupPage : ContentPage
                         "Clear all four to keep raw values.", "OK");
                     return;
                 }
+                // a filter other than None needs a window of 3 or more
+                int window = 9;
+                if (row.Filter > 1 && !(int.TryParse(row.Window.Trim(), NumberStyles.Integer, CultureInfo.CurrentCulture, out window) && window >= 3))
+                {
+                    await DisplayAlertAsync("Channel Setup", $"{profileName}, {row.Raw}: the filter window must be a whole number, 3 or more.", "OK");
+                    return;
+                }
                 profile[row.Raw] = new ChannelSetup
                 {
                     Name = row.Name.Trim(),
@@ -341,6 +407,11 @@ public sealed class ChannelSetupPage : ContentPage
                     RawMax = rawMax,
                     Min = min,
                     Max = max,
+                    FilterType = row.Filter > 0 ? FilterTypes[row.Filter - 1] : null,
+                    FilterWindow = window,
+                    GraphIndex = row.Graph > 0 ? row.Graph - 1 : null,
+                    PenWidth = row.Width > 0 ? Widths[row.Width - 1] : null,
+                    Color = row.Color.Length > 0 ? row.Color : null,
                 };
             }
             result.Profiles[profileName] = profile;

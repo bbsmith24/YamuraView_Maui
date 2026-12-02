@@ -53,10 +53,18 @@ public class StripChartDrawable : IDrawable
     /// </summary>
     public IReadOnlyDictionary<(string RunName, string ChannelName), Color>? ChannelColorOverride { get; set; }
 
+    /// <summary>
+    /// Per-channel color from the active channel profile (Channel Setup), used for the channel in
+    /// every run - below a per-run override, above the run's auto-assigned color.
+    /// </summary>
+    public IReadOnlyDictionary<string, Color>? ChannelColor { get; set; }
+
     private Color ColorFor(RunData run, string channelName) =>
         ChannelColorOverride != null && ChannelColorOverride.TryGetValue((run.runName, channelName), out Color? overrideColor)
             ? overrideColor
-            : ChartColors.ForRunIndex(DataLogger.runData.IndexOf(run));
+            : ChannelColor != null && ChannelColor.TryGetValue(channelName, out Color? channelColor)
+                ? channelColor
+                : ChartColors.ForRunIndex(DataLogger.runData.IndexOf(run));
 
     /// <summary>
     /// Trace pen width (in pixels) per channel name - applies to every run's instance of the

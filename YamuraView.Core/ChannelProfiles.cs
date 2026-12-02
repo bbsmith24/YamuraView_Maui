@@ -57,6 +57,24 @@ namespace YamuraView.Core
                                         new XAttribute("Min", Number(kv.Value.Min)),
                                         new XAttribute("Max", Number(kv.Value.Max)));
                         }
+                        // display settings - only the ones that are set
+                        if (kv.Value.FilterType != null)
+                        {
+                            channel.Add(new XAttribute("Filter", kv.Value.FilterType.Value.ToString()),
+                                        new XAttribute("FilterWindow", kv.Value.FilterWindow));
+                        }
+                        if (kv.Value.GraphIndex != null)
+                        {
+                            channel.Add(new XAttribute("Graph", kv.Value.GraphIndex.Value));
+                        }
+                        if (kv.Value.PenWidth != null)
+                        {
+                            channel.Add(new XAttribute("PenWidth", Number(kv.Value.PenWidth.Value)));
+                        }
+                        if (!string.IsNullOrEmpty(kv.Value.Color))
+                        {
+                            channel.Add(new XAttribute("Color", kv.Value.Color));
+                        }
                         return channel;
                     }))));
         }
@@ -88,6 +106,11 @@ namespace YamuraView.Core
                     }
                     bool scaled = Number(channel, "RawMin", out float rawMin) & Number(channel, "RawMax", out float rawMax) &
                                   Number(channel, "Min", out float min) & Number(channel, "Max", out float max) && rawMin != rawMax;
+                    ChannelFilterType? filterType = Enum.TryParse((string?)channel.Attribute("Filter"), out ChannelFilterType parsedFilter) ? parsedFilter : null;
+                    int filterWindow = int.TryParse((string?)channel.Attribute("FilterWindow"), out int parsedWindow) && parsedWindow >= 3 ? parsedWindow : 9;
+                    int? graph = int.TryParse((string?)channel.Attribute("Graph"), out int parsedGraph) && parsedGraph >= 0 && parsedGraph <= 7 ? parsedGraph : null;
+                    float? penWidth = Number(channel, "PenWidth", out float parsedWidth) && parsedWidth > 0 ? parsedWidth : null;
+                    string? color = (string?)channel.Attribute("Color");
                     profile[raw.Trim()] = new ChannelSetup
                     {
                         Name = ((string?)channel.Attribute("Name") ?? "").Trim(),
@@ -97,6 +120,11 @@ namespace YamuraView.Core
                         RawMax = rawMax,
                         Min = min,
                         Max = max,
+                        FilterType = filterType,
+                        FilterWindow = filterWindow,
+                        GraphIndex = graph,
+                        PenWidth = penWidth,
+                        Color = string.IsNullOrWhiteSpace(color) ? null : color.Trim(),
                     };
                 }
                 profiles.Profiles[profileName.Trim()] = profile;

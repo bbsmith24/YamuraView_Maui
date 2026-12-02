@@ -19,6 +19,23 @@ namespace YamuraView.Core
         public float Min { get; init; }
         public float Max { get; init; }
 
+        // display settings - channel profiles only (Channel Setup page), never in a log or sent to
+        // the hub. Null means "not set": the app's own setting for the channel is left alone.
+        /// <summary>Display filter; <see cref="ChannelFilterType.None"/> removes the channel's filter.</summary>
+        public ChannelFilterType? FilterType { get; init; }
+        /// <summary>Filter window in samples (3 or more), used with <see cref="FilterType"/>.</summary>
+        public int FilterWindow { get; init; } = 9;
+        /// <summary>Strip Chart graph, 0-7.</summary>
+        public int? GraphIndex { get; init; }
+        /// <summary>Strip Chart line width, 0.5-5.</summary>
+        public float? PenWidth { get; init; }
+        /// <summary>Strip Chart color for the channel in every run, "#RRGGBB" (a per-run color set in
+        /// the channel picker still wins).</summary>
+        public string? Color { get; init; }
+
+        /// <summary>True if any display setting is set.</summary>
+        public bool HasDisplaySettings => FilterType != null || GraphIndex != null || PenWidth != null || !string.IsNullOrEmpty(Color);
+
         /// <summary>Raw value in engineering units (unchanged if the port has no scaling).</summary>
         public float Apply(float raw) =>
             Scaled ? Min + (raw - RawMin) * (Max - Min) / (RawMax - RawMin) : raw;

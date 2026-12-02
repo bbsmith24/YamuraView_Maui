@@ -107,6 +107,9 @@ public partial class MainPage : ContentPage
     // channel names/scaling profiles (Channels > Channel Setup) - the active one is handed to the
     // parser and applied to logs as they are opened; kept in the config file
     private ChannelProfiles channelProfiles = new();
+    // the active profile's per-channel Strip Chart colors (all runs; a per-run override still wins) -
+    // rebuilt by ApplyProfileDisplaySettings, not saved separately (the profile holds them)
+    private readonly Dictionary<string, Color> profileChannelColors = new();
 
     // runs that have already been given their one-time default selections - loading more
     // files must never change checkboxes for runs that are already in this set
@@ -149,6 +152,7 @@ public partial class MainPage : ContentPage
             XAxisChannel = stripChartXAxis,
             ChannelGraphIndex = stripChartChannelGraphIndex,
             ChannelColorOverride = stripChartChannelColorOverride,
+            ChannelColor = profileChannelColors,
             InvertedChannels = stripChartInvertedChannels,
             ChannelPenWidth = stripChartChannelPenWidth,
             DisplayMode = stripChartDisplayMode,
@@ -1501,7 +1505,7 @@ public partial class MainPage : ContentPage
                 ChannelOption option = new(key, run.runName, stripChartSelection.Contains((run.runName, name)));
                 // the color the trace actually draws with (run index into the auto palette,
                 // same as the drawable), so the swatch isn't blank without an override
-                option.AutoColor = ChartColors.ForRunIndex(runIdx);
+                option.AutoColor = profileChannelColors.TryGetValue(name, out Color? profileColor) ? profileColor : ChartColors.ForRunIndex(runIdx);
                 if (stripChartChannelColorOverride.TryGetValue((run.runName, name), out Color? color))
                 {
                     option.Color = color;
@@ -2132,10 +2136,55 @@ public partial class MainPage : ContentPage
         {
             channelProfiles = updated;
             parser.ChannelOverrides = channelProfiles.ActiveOverrides;
+            ApplyProfileDisplaySettings();
             AppLogger.Log($"Channel setup saved: {channelProfiles.Profiles.Count} profile(s), active \"{channelProfiles.ActiveProfile}\"");
             SaveConfig();
+            RefreshCharts();
         });
         await Navigation.PushModalAsync(page);
+    }
+
+    /// <summary>
+    /// Applies the active channel profile's display settings - filter, Strip Chart graph, line width
+    /// (into the app's own per-channel settings, saved with the config as usual) and color (into
+    /// <see cref="profileChannelColors"/>). Keyed by the channel's name as the profile renames it.
+    /// Settings a profile entry doesn't set are left alone. Display only - none of this reaches the
+    /// hub or the log. Called when the config is loaded and when Channel Setup saves.
+    /// </summary>
+    private void ApplyProfileDisplaySettings()
+    {
+        profileChannelColors.Clear();
+        foreach ((string rawId, ChannelSetup setup) in channelProfiles.ActiveOverrides)
+        {
+            string name = setup.Name.Length > 0 ? setup.Name : rawId;
+            if (setup.FilterType == ChannelFilterType.None)
+            {
+                channelFilters.Remove(name);
+            }
+            else if (setup.FilterType != null)
+            {
+                channelFilters[name] = new ChannelFilterSettings(setup.FilterType.Value, setup.FilterWindow);
+            }
+            if (setup.GraphIndex != null)
+            {
+                stripChartChannelGraphIndex[name] = setup.GraphIndex.Value;
+            }
+            if (setup.PenWidth != null)
+            {
+                stripChartChannelPenWidth[name] = setup.PenWidth.Value;
+            }
+            if (!string.IsNullOrEmpty(setup.Color))
+            {
+                try
+                {
+                    profileChannelColors[name] = Color.Parse(setup.Color);
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Log($"Channel profile \"{channelProfiles.ActiveProfile}\": bad color \"{setup.Color}\" for {rawId}: {ex.Message}");
+                }
+            }
+        }
     }
 
     private async void OnSettingsClicked(object? sender, EventArgs e)
@@ -2724,6 +2773,9 @@ public partial class MainPage : ContentPage
             }
 
             LoadVideoConfig(root);
+
+            // last, so the active profile's display settings win over the per-channel ones read above
+            ApplyProfileDisplaySettings();
         }
         catch (Exception ex)
         {
