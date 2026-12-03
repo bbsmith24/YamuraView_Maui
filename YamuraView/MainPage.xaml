@@ -91,10 +91,12 @@
                         StrokeThickness="1"
                         StrokeShape="RoundRectangle 8"
                         Padding="4">
-                    <!-- Traction Circle, or the synced action-camera video in its place (Video
-                         menu - see MainPage.Video.cs); only one is visible at a time -->
+                    <!-- Traction Circle, the synced action-camera video (Video menu - see
+                         MainPage.Video.cs) or the time-in-range bar chart (Channels > Bar Chart)
+                         in its place; only one is visible at a time -->
                     <Grid>
                         <GraphicsView x:Name="TractionCircleView" />
+                        <GraphicsView x:Name="BarChartView" IsVisible="False" />
                         <Grid x:Name="VideoPane" IsVisible="False" RowDefinitions="*,Auto,Auto,Auto" RowSpacing="2">
                             <toolkit:MediaElement Grid.Row="0"
                                                   x:Name="VideoPlayer"

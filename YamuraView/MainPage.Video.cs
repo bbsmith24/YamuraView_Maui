@@ -150,7 +150,10 @@ public partial class MainPage
                 ShowVideoPane(true);
                 break;
             case showCircle:
+                // the Traction Circle itself, not the bar chart
+                barChartShown = false;
                 ShowVideoPane(false);
+                SaveConfig();
                 break;
             case close:
                 CloseVideo();
@@ -296,7 +299,16 @@ public partial class MainPage
             PauseVideo();
         }
         VideoPane.IsVisible = show;
-        TractionCircleView.IsVisible = !show;
+        UpdateLowerPane();
+    }
+
+    /// <summary>The lower right pane shows the video when it's open there, else the bar chart
+    /// (Channels > Bar Chart, Show) or the Traction Circle.</summary>
+    private void UpdateLowerPane()
+    {
+        bool video = VideoPane.IsVisible;
+        BarChartView.IsVisible = !video && barChartShown;
+        TractionCircleView.IsVisible = !video && !barChartShown;
     }
 
     private void CloseVideo()

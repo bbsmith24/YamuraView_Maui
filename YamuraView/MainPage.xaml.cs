@@ -18,6 +18,14 @@ public partial class MainPage : ContentPage
     private MapTileCache? trackMapTiles;
     private int mapTileRepaintQueued;
     private readonly XYChartDrawable tractionCircleDrawable;
+    // time-in-range bar chart, shown in the Traction Circle's pane when barChartShown (Channels > Bar Chart)
+    private readonly BarChartDrawable barChartDrawable;
+    private bool barChartShown;
+    private string barChartChannel = "";
+    private int barChartBarCount = 10;
+    private float? barChartRangeMin;
+    private float? barChartRangeMax;
+    private BarChartUnits barChartUnits = BarChartUnits.Seconds;
 
     // per-graph selection state: strip chart is selected per (run, channel); the XY charts
     // have a user-selectable channel pair (X/Y axis, defaulted below), plus which runs to
@@ -202,9 +210,23 @@ public partial class MainPage : ContentPage
             ChannelFilters = channelFilters
         };
 
+        barChartDrawable = new BarChartDrawable
+        {
+            DataLogger = dataLogger,
+            Channel = barChartChannel,
+            BarCount = barChartBarCount,
+            RangeMin = barChartRangeMin,
+            RangeMax = barChartRangeMax,
+            Units = barChartUnits,
+            HiddenRuns = hiddenRuns,
+            ChannelFilters = channelFilters
+        };
+
         StripChartView.Drawable = stripChartDrawable;
         TrackMapView.Drawable = trackMapDrawable;
         TractionCircleView.Drawable = tractionCircleDrawable;
+        BarChartView.Drawable = barChartDrawable;
+        UpdateLowerPane();
         ApplyMapImagery();
 
         // Strip Chart drives the cursor (vertical line); Track Map and Traction Circle just
@@ -852,6 +874,7 @@ public partial class MainPage : ContentPage
         IReadOnlyDictionary<string, (float TMin, float TMax)> timeRanges = stripChartDrawable.GetPerRunTimeRange(axisMin, axisMax);
         trackMapDrawable.TimeRangeFilter = timeRanges;
         tractionCircleDrawable.TimeRangeFilter = timeRanges;
+        barChartDrawable.TimeRangeFilter = timeRanges;
     }
 
     /// <summary>
@@ -985,8 +1008,10 @@ public partial class MainPage : ContentPage
                 axisValue.HasValue ? stripChartDrawable.GetPerRunCursorTimes(axisValue.Value) : null;
             trackMapDrawable.CursorTimes = cursorTimes;
             tractionCircleDrawable.CursorTimes = cursorTimes;
+            barChartDrawable.CursorTimes = cursorTimes;
             TrackMapView.Invalidate();
             TractionCircleView.Invalidate();
+            BarChartView.Invalidate();
             if (!fromVideo && cursorTimes != null)
             {
                 VideoFollowCursor(cursorTimes);
@@ -1471,9 +1496,13 @@ public partial class MainPage : ContentPage
         const string tractionCircle = "Traction Circle Channels";
         const string channelSetup = "Channel Setup (names, scaling)";
         const string hubSetup = "Hub Setup (config.ini nodes)";
-        string choice = await DisplayActionSheetAsync("Channels", "Cancel", null, stripChart, trackMap, tractionCircle, channelSetup, hubSetup);
+        const string barChart = "Bar Chart (time in range)";
+        string choice = await DisplayActionSheetAsync("Channels", "Cancel", null, stripChart, trackMap, tractionCircle, barChart, channelSetup, hubSetup);
         switch (choice)
         {
+            case barChart:
+                await OpenBarChartSetupAsync();
+                break;
             case channelSetup:
                 await OpenChannelSetupAsync();
                 break;
@@ -1732,6 +1761,7 @@ public partial class MainPage : ContentPage
         StripChartView.Invalidate();
         TrackMapView.Invalidate();
         TractionCircleView.Invalidate();
+        BarChartView.Invalidate();
     }
 
     private void OnZoomAllClicked(object? sender, EventArgs e) => ResetZoomToFull();
@@ -2066,6 +2096,7 @@ public partial class MainPage : ContentPage
         stripChartDrawable.ZoomMaxX = null;
         trackMapDrawable.TimeRangeFilter = null;
         tractionCircleDrawable.TimeRangeFilter = null;
+        barChartDrawable.TimeRangeFilter = null;
         StripChartScrollBar.IsVisible = false;
         RefreshCharts();
     }
@@ -2139,6 +2170,43 @@ public partial class MainPage : ContentPage
     /// (Strip Chart, Track Map, Traction Circle) without losing their channel selections. Each change
     /// applies immediately.
     /// </summary>
+    /// <summary>Channels > Bar Chart: the time-in-range bar chart's channel, bars, range and units,
+    /// and whether it takes the Traction Circle's pane (hiding the video if that's open there).</summary>
+    private async Task OpenBarChartSetupAsync()
+    {
+        List<string> channels = dataLogger.runData
+            .SelectMany(r => r.channels.Keys)
+            .Where(n => !NonSelectableChannels.Contains(n))
+            .Distinct()
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        BarChartSettings current = new(barChartShown, barChartChannel, barChartBarCount, barChartRangeMin, barChartRangeMax, barChartUnits);
+        await Navigation.PushModalAsync(new BarChartSetupPage(current, channels, s =>
+        {
+            barChartShown = s.Show;
+            barChartChannel = s.Channel;
+            barChartBarCount = s.BarCount;
+            barChartRangeMin = s.RangeMin;
+            barChartRangeMax = s.RangeMax;
+            barChartUnits = s.Units;
+            barChartDrawable.Channel = s.Channel;
+            barChartDrawable.BarCount = s.BarCount;
+            barChartDrawable.RangeMin = s.RangeMin;
+            barChartDrawable.RangeMax = s.RangeMax;
+            barChartDrawable.Units = s.Units;
+            if (s.Show && VideoPane.IsVisible)
+            {
+                ShowVideoPane(false);
+            }
+            else
+            {
+                UpdateLowerPane();
+            }
+            SaveConfig();
+            BarChartView.Invalidate();
+        }));
+    }
+
     private async Task OpenRunVisibilityAsync()
     {
         if (dataLogger.runData.Count == 0)
@@ -2802,6 +2870,30 @@ public partial class MainPage : ContentPage
                 LoadRunSettings(tractionCircle, tractionCircleRunColor, tractionCircleInvertedRuns, tractionCircleRunPenWidth);
             }
 
+            // fields only - this runs before the drawables exist; the constructor applies them
+            XElement? barChart = root.Element("BarChart");
+            if (barChart != null)
+            {
+                barChartShown = (bool?)barChart.Attribute("Show") ?? false;
+                barChartChannel = (string?)barChart.Attribute("Channel") ?? "";
+                if (int.TryParse((string?)barChart.Attribute("Bars"), out int bars) && bars >= 1 && bars <= BarChartSetupPage.MaxBars)
+                {
+                    barChartBarCount = bars;
+                }
+                float? Number(string name) =>
+                    float.TryParse((string?)barChart.Attribute(name), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float value) ? value : null;
+                (float? rangeMin, float? rangeMax) = (Number("Min"), Number("Max"));
+                if (rangeMin.HasValue && rangeMax.HasValue && rangeMax > rangeMin)
+                {
+                    barChartRangeMin = rangeMin;
+                    barChartRangeMax = rangeMax;
+                }
+                if (Enum.TryParse((string?)barChart.Attribute("Units"), out BarChartUnits units))
+                {
+                    barChartUnits = units;
+                }
+            }
+
             XElement? totalG = root.Element("TotalG");
             if (totalG != null)
             {
@@ -2887,6 +2979,13 @@ public partial class MainPage : ContentPage
                         new XAttribute("DisplayMode", tractionCircleDisplayMode.ToString()),
                         new XAttribute("CursorTrailPoints", tractionCircleCursorTrailPoints),
                         BuildRunSettingElements(tractionCircleRunColor, tractionCircleInvertedRuns, tractionCircleRunPenWidth)),
+                    new XElement("BarChart",
+                        new XAttribute("Show", barChartShown),
+                        new XAttribute("Channel", barChartChannel),
+                        new XAttribute("Bars", barChartBarCount),
+                        barChartRangeMin.HasValue ? new XAttribute("Min", barChartRangeMin.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)) : null,
+                        barChartRangeMax.HasValue ? new XAttribute("Max", barChartRangeMax.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)) : null,
+                        new XAttribute("Units", barChartUnits.ToString())),
                     new XElement("TotalG",
                         new XAttribute("LatG", parser.LatGChannel),
                         new XAttribute("LongG", parser.LongGChannel)),
