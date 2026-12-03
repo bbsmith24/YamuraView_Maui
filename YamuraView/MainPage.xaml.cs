@@ -1470,11 +1470,15 @@ public partial class MainPage : ContentPage
         const string trackMap = "Track Map Channels";
         const string tractionCircle = "Traction Circle Channels";
         const string channelSetup = "Channel Setup (names, scaling)";
-        string choice = await DisplayActionSheetAsync("Channels", "Cancel", null, stripChart, trackMap, tractionCircle, channelSetup);
+        const string hubSetup = "Hub Setup (config.ini nodes)";
+        string choice = await DisplayActionSheetAsync("Channels", "Cancel", null, stripChart, trackMap, tractionCircle, channelSetup, hubSetup);
         switch (choice)
         {
             case channelSetup:
                 await OpenChannelSetupAsync();
+                break;
+            case hubSetup:
+                await Navigation.PushModalAsync(new HubSetupPage());
                 break;
             case stripChart:
                 OnSelectStripChartChannelsClicked(sender, e);
