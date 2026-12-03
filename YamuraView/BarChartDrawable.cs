@@ -45,6 +45,10 @@ public class BarChartDrawable : IDrawable
         public IList<float> Values = null!;
         public double[] Seconds = Array.Empty<double>();
         public double Total;
+        // raw-time window counted: start to finish of the run, narrowed by the zoom window
+        public float WindowMin = float.MinValue, WindowMax = float.MaxValue;
+        // false when the run has no start-to-finish window (no track map, or it never crossed both)
+        public bool StartToFinish;
     }
 
     // the bars cost a pass over every sample - redone only when an input changes, not on cursor repaints
@@ -60,6 +64,8 @@ public class BarChartDrawable : IDrawable
         hash.Add(RangeMin);
         hash.Add(RangeMax);
         hash.Add(DataLogger.runData.Count);
+        // the start/finish lines come from the active track map
+        hash.Add(DataLogger.AlignmentTrackMap != null ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(DataLogger.AlignmentTrackMap) : 0);
         foreach (RunData run in DataLogger.runData)
         {
             hash.Add(run.runName);
@@ -107,12 +113,23 @@ public class BarChartDrawable : IDrawable
                 Times = chan.DataPoints.Keys,
                 Values = ChannelFilter.Apply(chan.DataPoints.Values, filter),
             };
-            // the fitted range covers what's inside the zoom window
-            bool hasWindow = TimeRangeFilter != null && TimeRangeFilter.TryGetValue(run.runName, out _);
-            (float TMin, float TMax) window = hasWindow ? TimeRangeFilter![run.runName] : (float.MinValue, float.MaxValue);
+            // only time between the run's start and finish crossings counts (all of it when the
+            // run has none), narrowed further by a Strip Chart zoom
+            if (DeltaTime.TimingWindow(run, DataLogger.AlignmentTrackMap) is (float start, float finish))
+            {
+                bars.WindowMin = start;
+                bars.WindowMax = finish;
+                bars.StartToFinish = true;
+            }
+            if (TimeRangeFilter != null && TimeRangeFilter.TryGetValue(run.runName, out (float TMin, float TMax) zoom))
+            {
+                bars.WindowMin = Math.Max(bars.WindowMin, zoom.TMin);
+                bars.WindowMax = Math.Min(bars.WindowMax, zoom.TMax);
+            }
+            // the fitted range covers what's inside the window
             for (int i = 0; i < bars.Times.Count; i++)
             {
-                if (bars.Times[i] < window.TMin || bars.Times[i] > window.TMax)
+                if (bars.Times[i] < bars.WindowMin || bars.Times[i] > bars.WindowMax)
                 {
                     continue;
                 }
@@ -141,13 +158,9 @@ public class BarChartDrawable : IDrawable
         cachedMax = max;
         foreach (RunBars bars in cachedRuns)
         {
-            float? tMin = null, tMax = null;
-            if (TimeRangeFilter != null && TimeRangeFilter.TryGetValue(bars.Run.runName, out (float TMin, float TMax) window))
-            {
-                tMin = window.TMin;
-                tMax = window.TMax;
-            }
-            bars.Seconds = TimeInRange.Compute(bars.Times, bars.Values, min, max, BarCount, tMin, tMax);
+            bars.Seconds = bars.WindowMax > bars.WindowMin
+                ? TimeInRange.Compute(bars.Times, bars.Values, min, max, BarCount, bars.WindowMin, bars.WindowMax)
+                : new double[BarCount];
             bars.Total = bars.Seconds.Sum();
         }
     }
@@ -251,7 +264,12 @@ public class BarChartDrawable : IDrawable
         canvas.FontColor = Colors.LightGray;
         canvas.FontSize = 12;
         string unitsText = percent ? "% of time" : "seconds";
-        canvas.DrawString($"{Channel} - time in range ({unitsText})", dirtyRect.Left + 4, dirtyRect.Top + 2, dirtyRect.Width - 8, 18,
+        // runs without start/finish crossings (no track map, or not crossed) count all their time
+        int wholeRuns = runs.Count(r => !r.StartToFinish);
+        string scope = wholeRuns == 0 ? "start to finish"
+            : wholeRuns == runs.Count ? "whole run - no start/finish"
+            : $"{wholeRuns} run(s) whole - no start/finish";
+        canvas.DrawString($"{Channel} - time in range ({unitsText}, {scope})", dirtyRect.Left + 4, dirtyRect.Top + 2, dirtyRect.Width - 8, 18,
             HorizontalAlignment.Left, VerticalAlignment.Center);
 
         // horizontal grid and Y labels

@@ -142,7 +142,7 @@ namespace YamuraView.Core
         /// first Start crossing to the first Finish crossing after it. Circuit map (the start line
         /// is also the finish): first Start crossing to the last, so only complete laps count.
         /// </summary>
-        static (float Start, float End)? TimingWindow(RunData run, TrackMap? map)
+        public static (float Start, float End)? TimingWindow(RunData run, TrackMap? map)
         {
             if (map?.StartLine == null || (!map.SameStartFinish && map.FinishLine == null))
             {

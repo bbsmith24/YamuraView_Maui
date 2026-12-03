@@ -46,7 +46,8 @@ public sealed class BarChartSetupPage : ContentPage
         {
             Text = "Time the channel spends in each range - time at each throttle position, say. The range is split " +
                    "into equal bars; each bar is the time the channel was inside it, one bar per shown run. Only time " +
-                   "inside the Strip Chart zoom counts, and each run's bar at the cursor is outlined. Leave min and max " +
+                   "between the run's start and finish crossings (the active track map) counts - all of a run that " +
+                   "has none - narrowed further by a Strip Chart zoom. Each run's bar at the cursor is outlined. Leave min and max " +
                    "blank to fit the data; with them set, time outside the range isn't counted. Percent compares runs " +
                    "of different lengths.",
             FontSize = 13,
