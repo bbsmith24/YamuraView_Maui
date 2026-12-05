@@ -1472,9 +1472,13 @@ public partial class MainPage : ContentPage
         const string open = "Open (logs, track map, video)";
         const string trackMap = "Track Map";
         const string showHide = "Show / Hide Runs";
-        string choice = await DisplayActionSheetAsync("Files", "Cancel", null, open, trackMap, showHide);
+        const string fileInfo = "File Info (sizes, channels, samples)";
+        string choice = await DisplayActionSheetAsync("Files", "Cancel", null, open, trackMap, showHide, fileInfo);
         switch (choice)
         {
+            case fileInfo:
+                await Navigation.PushModalAsync(new FileInfoPage(dataLogger.runData));
+                break;
             case showHide:
                 await OpenRunVisibilityAsync();
                 break;

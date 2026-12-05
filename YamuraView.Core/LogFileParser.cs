@@ -108,7 +108,7 @@ namespace YamuraView.Core
                     timestampOffset = 0;
                     dataLogger.runData.Add(new RunData(runName));
                     runIdx = dataLogger.runData.Count - 1;
-                    dataLogger.runData[runIdx].fileName = Path.GetFullPath(fileName);
+                    dataLogger.runData[runIdx].SetSourceFile(fileName);
                     dataLogger.runData[runIdx].runName = runName;
                     dataLogger.runData[runIdx].AddChannel("Time", "Timestamp", "Internal", runName, 1.0F);
                     continue;
@@ -213,7 +213,7 @@ namespace YamuraView.Core
 
             dataLogger.runData.Add(new RunData(runName));
             int runIdx = dataLogger.runData.Count - 1;
-            dataLogger.runData[runIdx].fileName = Path.GetFullPath(fileName);
+            dataLogger.runData[runIdx].SetSourceFile(fileName);
             dataLogger.runData[runIdx].runName = runName;
             dataLogger.runData[runIdx].AddChannel("Time", "Timestamp", "Internal", runName, 1.0F);
 
@@ -406,7 +406,7 @@ namespace YamuraView.Core
             runIdx = dataLogger.runData.Count - 1;
 
             dataLogger.runData[runIdx].AddChannel("Time", "Timestamp", "Internal", runName, 1.0F);
-            dataLogger.runData[runIdx].fileName = Path.GetFullPath(fileName);
+            dataLogger.runData[runIdx].SetSourceFile(fileName);
 
             using (BinaryReader inFile = new BinaryReader(File.Open(fileName, FileMode.Open)))
             {
@@ -750,7 +750,7 @@ namespace YamuraView.Core
             dataLogger.runData.Add(new RunData(runName));
             runIdx = dataLogger.runData.Count - 1;
             dataLogger.runData[runIdx].AddChannel("Time", "Timestamp", "Internal", runName, 1.0F);
-            dataLogger.runData[runIdx].fileName = Path.GetFullPath(fileName);
+            dataLogger.runData[runIdx].SetSourceFile(fileName);
 
             using (BinaryReader inFile = new BinaryReader(File.Open(fileName, FileMode.Open)))
             {

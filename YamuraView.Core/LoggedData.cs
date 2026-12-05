@@ -100,7 +100,23 @@ namespace YamuraView.Core
         public string dateStr = "";
         public string timeStr = "";
         public string fileName = "";
+        /// <summary>Size of the log file the run came from, in bytes; -1 when unknown.</summary>
+        public long FileSizeBytes { get; set; } = -1;
         public string runName = "";
+
+        /// <summary>Records the log file the run came from: its full path and size.</summary>
+        public void SetSourceFile(string path)
+        {
+            fileName = Path.GetFullPath(path);
+            try
+            {
+                FileSizeBytes = new FileInfo(fileName).Length;
+            }
+            catch (Exception)
+            {
+                FileSizeBytes = -1;
+            }
+        }
         public float[] minMaxTimestamp = new float[] { float.MaxValue, float.MinValue };
         public float DistanceOffset { get; set; } = 0.0F;
         public float TimeOffset { get; set; } = 0.0F;
