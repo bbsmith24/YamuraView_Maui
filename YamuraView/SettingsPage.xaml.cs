@@ -335,6 +335,11 @@ public partial class SettingsPage : ContentPage
         }
     }
 
+    private async void OnVideoPlaybackCheckClicked(object? sender, EventArgs e)
+    {
+        await Navigation.PushModalAsync(new VideoPlaybackCheckPage());
+    }
+
     private async void OnViewLogClicked(object? sender, EventArgs e)
     {
         await Navigation.PushModalAsync(new LogViewerPage());

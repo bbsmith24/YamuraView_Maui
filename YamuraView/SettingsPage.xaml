@@ -150,6 +150,10 @@
             <VerticalStackLayout x:Name="ExportRunLayout" Spacing="4" />
             <Button Text="Export" Clicked="OnExportClicked" HorizontalOptions="Start" />
 
+            <Label Text="Video Playback" FontAttributes="Bold" />
+            <Label Text="Check which action-camera video modes (resolution, frame rate, H.264 or HEVC) this device can play." FontSize="12" />
+            <Button Text="Check Video Playback" Clicked="OnVideoPlaybackCheckClicked" HorizontalOptions="Start" />
+
             <Label Text="Log" FontAttributes="Bold" />
             <Button Text="View Log" Clicked="OnViewLogClicked" HorizontalOptions="Start" />
 

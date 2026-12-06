@@ -305,10 +305,10 @@ namespace YamuraView.Core
 
         // ===== MP4 =====
 
-        private readonly record struct Box(string Type, long DataStart, long End);
+        internal readonly record struct Box(string Type, long DataStart, long End);
         private readonly record struct Sample(long Offset, int Size, double StartSeconds, double DurationSeconds);
 
-        private static IEnumerable<Box> Children(Stream stream, long start, long end)
+        internal static IEnumerable<Box> Children(Stream stream, long start, long end)
         {
             long pos = start;
             byte[] header = new byte[16];
@@ -338,7 +338,7 @@ namespace YamuraView.Core
             }
         }
 
-        private static Box? FindChild(Stream stream, long start, long end, string type)
+        internal static Box? FindChild(Stream stream, long start, long end, string type)
         {
             foreach (Box box in Children(stream, start, end))
             {
@@ -350,7 +350,7 @@ namespace YamuraView.Core
             return null;
         }
 
-        private static byte[] ReadBoxData(Stream stream, Box box)
+        internal static byte[] ReadBoxData(Stream stream, Box box)
         {
             long length = box.End - box.DataStart;
             if (length > 64 * 1024 * 1024)
@@ -375,7 +375,7 @@ namespace YamuraView.Core
             return data.Length >= 16 && Encoding.ASCII.GetString(data, 12, 4) == "gpmd";
         }
 
-        private static uint ReadTimescale(Stream stream, Box mdhd)
+        internal static uint ReadTimescale(Stream stream, Box mdhd)
         {
             byte[] data = ReadBoxData(stream, mdhd);
             if (data.Length < 24)
@@ -456,13 +456,13 @@ namespace YamuraView.Core
             return samples;
         }
 
-        private static byte[]? Table(Stream stream, Box stbl, string type)
+        internal static byte[]? Table(Stream stream, Box stbl, string type)
         {
             Box? box = FindChild(stream, stbl.DataStart, stbl.End, type);
             return box == null ? null : ReadBoxData(stream, box.Value);
         }
 
-        private static uint BE32(byte[] data, int offset) =>
+        internal static uint BE32(byte[] data, int offset) =>
             offset + 4 <= data.Length ? BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(offset)) : 0;
     }
 }

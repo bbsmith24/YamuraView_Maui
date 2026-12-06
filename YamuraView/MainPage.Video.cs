@@ -133,15 +133,45 @@ public partial class MainPage
         {
             return $"The video couldn't be played.{detail}";
         }
-        bool isLrv = string.Equals(Path.GetExtension(videoPath), ".lrv", StringComparison.OrdinalIgnoreCase);
-        string advice = isLrv
-            ? "Try a lower-resolution copy of the clip."
-            : "GoPro cameras save a low-resolution copy of each clip next to the MP4, with the same " +
-              "name and the .LRV extension - open that file instead. Otherwise record at 4K or lower, " +
-              "or convert the clip to a lower resolution.";
         return "This device can't decode this video - its resolution or format is beyond what the " +
                "device's video decoder supports (5.3K and some 4K clips are too much for many phones " +
-               $"and tablets).\n\n{advice}{detail}";
+               $"and tablets).\n\n{LowerResolutionAdvice(videoPath)}{detail}";
+    }
+
+    /// <summary>What to do about a clip this device can't decode.</summary>
+    private static string LowerResolutionAdvice(string? path) =>
+        string.Equals(Path.GetExtension(path), ".lrv", StringComparison.OrdinalIgnoreCase)
+            ? "Try a lower-resolution copy of the clip."
+            : "GoPro cameras save a low-resolution copy of each clip next to the MP4, with the same " +
+              "name and the .LRV extension - open that file instead. Otherwise record at a lower " +
+              "resolution, or convert the clip. Settings > Check Video Playback lists what this " +
+              "device can play.";
+
+    /// <summary>Before loading a video, checks its format against this device's decoders and,
+    /// when it clearly can't play (or only in software), says so and offers to stop. Returns
+    /// false if the user chose not to open it. Unknown formats and platforms that don't report
+    /// decoder limits pass silently.</summary>
+    private async Task<bool> ConfirmVideoDecodableAsync(string path)
+    {
+        VideoFormatInfo? format = await Task.Run(() => Mp4VideoFormat.Read(path));
+        if (format == null)
+        {
+            return true;
+        }
+        AppLogger.Log($"Video {Path.GetFileName(path)}: {format.Describe()}");
+        DecodeSupport support = VideoDecodeCapabilities.Check(format);
+        if (support is not (DecodeSupport.No or DecodeSupport.Software))
+        {
+            return true;
+        }
+        string? best = VideoDecodeCapabilities.BestMode(format.Codec);
+        string limit = best == null ? "" : $" (it plays {format.CodecName} up to {best})";
+        string verdict = support == DecodeSupport.No
+            ? $"This device has no video decoder for that size and frame rate{limit}, so it won't play."
+            : $"Only a software decoder on this device handles that size{limit}, so it will probably stutter or not play.";
+        return await DisplayAlertAsync("Video",
+            $"This video is {format.Describe()}.\n\n{verdict}\n\n{LowerResolutionAdvice(path)}",
+            "Open Anyway", "Cancel");
     }
 
     // ===== Video menu =====
@@ -196,6 +226,10 @@ public partial class MainPage
         if (dataLogger.runData.Count == 0)
         {
             await DisplayAlertAsync("Video", "Load a log file first, then the video to sync with it.", "OK");
+            return false;
+        }
+        if (!await ConfirmVideoDecodableAsync(path))
+        {
             return false;
         }
 
