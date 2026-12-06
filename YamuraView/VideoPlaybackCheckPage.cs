@@ -21,7 +21,7 @@ public sealed class VideoPlaybackCheckPage : ContentPage
 
         IReadOnlyList<DecoderInfo> decoders = VideoDecodeCapabilities.Decoders();
         layout.Children.Add(new Label { Text = Summary(decoders), FontSize = 14, FontAttributes = FontAttributes.Bold });
-        layout.Children.Add(ModeTable());
+        layout.Children.Add(Sideways(ModeTable()));
         layout.Children.Add(new Label
         {
             FontSize = 12,
@@ -37,7 +37,7 @@ public sealed class VideoPlaybackCheckPage : ContentPage
         });
 
         layout.Children.Add(new Label { Text = "Decoders found", FontSize = 15, FontAttributes = FontAttributes.Bold, Margin = new Thickness(0, 8, 0, 0) });
-        layout.Children.Add(DecoderTable(decoders));
+        layout.Children.Add(Sideways(DecoderTable(decoders)));
 
         Button close = new() { Text = "Close", WidthRequest = 100, HorizontalOptions = LayoutOptions.End };
         close.Clicked += async (_, _) => await Navigation.PopModalAsync();
@@ -53,10 +53,19 @@ public sealed class VideoPlaybackCheckPage : ContentPage
                 new RowDefinition(GridLength.Auto),
             },
         };
-        page.Add(new ScrollView { Orientation = ScrollOrientation.Both, Content = layout }, 0, 0);
+        // vertical only, so the explanatory text wraps to the page width; the tables, which
+        // can be wider than a phone screen, scroll sideways on their own (Sideways)
+        page.Add(new ScrollView { Orientation = ScrollOrientation.Vertical, Content = layout }, 0, 0);
         page.Add(close, 0, 1);
         Content = page;
     }
+
+    static ScrollView Sideways(View table) => new()
+    {
+        Orientation = ScrollOrientation.Horizontal,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Default,
+        Content = table,
+    };
 
     static string Summary(IReadOnlyList<DecoderInfo> decoders)
     {
