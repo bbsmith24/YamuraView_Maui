@@ -105,7 +105,7 @@ public partial class MainPage
         {
             AppLogger.Log($"Video failed: {e.ErrorMessage}");
             PauseVideo();
-            await DisplayAlertAsync("Video", $"The video couldn't be played: {e.ErrorMessage}", "OK");
+            await DisplayAlertAsync("Video", VideoFailedMessage(e.ErrorMessage), "OK");
         });
         VideoPlayer.StateChanged += (_, e) => Dispatcher.Dispatch(() =>
         {
@@ -115,6 +115,33 @@ public partial class MainPage
                 PauseVideo();
             }
         });
+    }
+
+    /// <summary>The alert text for a video that failed to play. When the device's video decoder
+    /// can't handle the file (typically 5.3K/4K HEVC from a GoPro on a phone or tablet - Android's
+    /// player reports NO_EXCEEDS_CAPABILITIES or a decoder init failure), says so and points to
+    /// the camera's low-resolution .LRV copy of the clip, which opens the same way.</summary>
+    private string VideoFailedMessage(string? error)
+    {
+        string detail = string.IsNullOrWhiteSpace(error) ? "" : $"\n\nDetails: {error}";
+        bool decoderLimit = error != null &&
+            (error.Contains("EXCEEDS_CAPABILITIES", StringComparison.OrdinalIgnoreCase) ||
+             error.Contains("DECODER", StringComparison.OrdinalIgnoreCase) ||
+             error.Contains("MediaCodec", StringComparison.OrdinalIgnoreCase) ||
+             error.Contains("UNSUPPORTED", StringComparison.OrdinalIgnoreCase));
+        if (!decoderLimit)
+        {
+            return $"The video couldn't be played.{detail}";
+        }
+        bool isLrv = string.Equals(Path.GetExtension(videoPath), ".lrv", StringComparison.OrdinalIgnoreCase);
+        string advice = isLrv
+            ? "Try a lower-resolution copy of the clip."
+            : "GoPro cameras save a low-resolution copy of each clip next to the MP4, with the same " +
+              "name and the .LRV extension - open that file instead. Otherwise record at 4K or lower, " +
+              "or convert the clip to a lower resolution.";
+        return "This device can't decode this video - its resolution or format is beyond what the " +
+               "device's video decoder supports (5.3K and some 4K clips are too much for many phones " +
+               $"and tablets).\n\n{advice}{detail}";
     }
 
     // ===== Video menu =====
