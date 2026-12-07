@@ -735,6 +735,8 @@ namespace YamuraView.Core
             bool hasGPS = false;
             string channelName;
             List<float> timestamps = new List<float> { 0.0F };
+            // set twin of timestamps: List.Contains made the read O(n^2) - minutes on an iPad for a long session
+            HashSet<float> timestampSet = new HashSet<float> { 0.0F };
             GpsUtcAnchorEstimator utcAnchor = new();
             // length-prefixed records whose CAN id this version doesn't decode: id -> count
             SortedDictionary<byte, int> skippedVariableRecords = new();
@@ -1103,7 +1105,7 @@ namespace YamuraView.Core
                             }
                         }
                         // unknown message - ignored
-                        if (!timestamps.Contains(absTime))
+                        if (timestampSet.Add(absTime))
                         {
                             timestamps.Add(absTime);
                         }

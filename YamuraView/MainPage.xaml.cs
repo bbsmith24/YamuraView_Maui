@@ -1349,6 +1349,7 @@ public partial class MainPage : ContentPage
 
         string extension = Path.GetExtension(filePath).ToLowerInvariant();
         AppLogger.Log($"Opening file {filePath}");
+        await ShowBusyAsync($"Opening {Path.GetFileName(filePath)}…");
         try
         {
             string? warning = extension switch
@@ -1371,9 +1372,31 @@ public partial class MainPage : ContentPage
         catch (Exception ex)
         {
             AppLogger.Log($"Failed to open {filePath}: {ex.Message}");
+            HideBusy();
             await DisplayAlertAsync("Load Failed", $"{Path.GetFileName(filePath)}:\n{ex.Message}", "OK");
             return null;
         }
+        finally
+        {
+            HideBusy();
+        }
+    }
+
+    /// <summary>Shows the busy overlay with <paramref name="text"/> and gives the UI a moment
+    /// to draw it, so work started right after (even on the UI thread) has it on screen.</summary>
+    private async Task ShowBusyAsync(string text)
+    {
+        BusyLabel.Text = text;
+        BusyIndicator.IsRunning = true;
+        BusyOverlay.IsVisible = true;
+        // Task.Yield can resume before the next frame renders; a short delay lets it draw
+        await Task.Delay(30);
+    }
+
+    private void HideBusy()
+    {
+        BusyOverlay.IsVisible = false;
+        BusyIndicator.IsRunning = false;
     }
 
     /// <summary>
@@ -1518,7 +1541,15 @@ public partial class MainPage : ContentPage
             }
         }
 
-        List<RunData> laps = OverlayLaps(source, map);
+        List<RunData> laps;
+        try
+        {
+            laps = OverlayLaps(source, await SplitLapsAsync(source, map));
+        }
+        finally
+        {
+            HideBusy();
+        }
         if (laps.Count == 0)
         {
             await DisplayAlertAsync(title, $"{source.runName} has no complete lap of '{map.Name}' (it needs two start-line crossings).", "OK");
@@ -1538,14 +1569,24 @@ public partial class MainPage : ContentPage
 
     /// <summary>
     /// Cuts <paramref name="source"/> into its complete laps of the circuit <paramref name="map"/>
-    /// and adds them as runs (replacing any earlier laps of it), each showing the Strip Chart
-    /// channels the source run showed, and hides the source run. Returns the laps; empty - and
-    /// nothing changed - when the run has no complete lap. The caller recomputes Delta-T and
+    /// off the UI thread, with the busy overlay up (the caller hides it). The split only reads
+    /// the run, and the overlay blocks input meanwhile, so nothing changes it underneath.
+    /// </summary>
+    private async Task<List<RunData>> SplitLapsAsync(RunData source, TrackMap map)
+    {
+        await ShowBusyAsync($"Finding laps in {source.runName}…");
+        return await Task.Run(() => LapSplitter.Split(source, map));
+    }
+
+    /// <summary>
+    /// Adds <paramref name="laps"/> (from <see cref="SplitLapsAsync"/>) as runs, replacing any
+    /// earlier laps of <paramref name="source"/>, each showing the Strip Chart channels the
+    /// source run showed, and hides the source run. Returns the laps; empty - and nothing
+    /// changed - when the run has no complete lap. The caller recomputes Delta-T and
     /// refreshes the charts.
     /// </summary>
-    private List<RunData> OverlayLaps(RunData source, TrackMap map)
+    private List<RunData> OverlayLaps(RunData source, List<RunData> laps)
     {
-        List<RunData> laps = LapSplitter.Split(source, map);
         if (laps.Count == 0)
         {
             return laps;
@@ -1592,7 +1633,7 @@ public partial class MainPage : ContentPage
     /// is shown as a lap overlay instead of one long trace. Lap runs themselves are skipped.
     /// Returns how many runs were overlaid.
     /// </summary>
-    private int AutoOverlayLaps(IEnumerable<RunData> runs)
+    private async Task<int> AutoOverlayLapsAsync(IEnumerable<RunData> runs)
     {
         TrackMap? map = dataLogger.AlignmentTrackMap;
         if (map == null || !map.SameStartFinish)
@@ -1600,12 +1641,19 @@ public partial class MainPage : ContentPage
             return 0;
         }
         int overlaid = 0;
-        foreach (RunData run in runs.Where(r => r.LapSourceRunName == null).ToList())
+        try
         {
-            if (OverlayLaps(run, map).Count > 0)
+            foreach (RunData run in runs.Where(r => r.LapSourceRunName == null).ToList())
             {
-                overlaid++;
+                if (OverlayLaps(run, await SplitLapsAsync(run, map)).Count > 0)
+                {
+                    overlaid++;
+                }
             }
+        }
+        finally
+        {
+            HideBusy();
         }
         if (overlaid > 0)
         {
@@ -2013,7 +2061,7 @@ public partial class MainPage : ContentPage
             }
             alignedRunCount = dataLogger.runData.Count;
             // a session with complete laps opens as a lap overlay
-            AutoOverlayLaps(mapRuns);
+            await AutoOverlayLapsAsync(mapRuns);
             RecomputeDeltaTime();
             RefreshCharts();
             if (mapWarnings.Count > 0)
@@ -2850,7 +2898,7 @@ public partial class MainPage : ContentPage
         string? warning = TrackMapAlignment.ApplyToAllRuns(dataLogger, map);
         alignedRunCount = dataLogger.runData.Count;
         // sessions with complete laps switch to a lap overlay
-        int overlaid = AutoOverlayLaps(fileRuns);
+        int overlaid = await AutoOverlayLapsAsync(fileRuns);
         if (staleLaps.Count > 0 && overlaid == 0)
         {
             UpdateCursorEligibleRuns();
