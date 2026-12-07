@@ -363,6 +363,53 @@ public partial class MainPage
         UpdateLowerPane();
     }
 
+    /// <summary>
+    /// Top-bar "View": picks what the lower right pane shows - the Traction Circle, the
+    /// time-in-range bar chart, or the video (offered only while one is loaded). The current
+    /// choice is ticked. Picking the bar chart before it has a channel opens its setup.
+    /// </summary>
+    private async void OnViewMenuClicked(object? sender, EventArgs e)
+    {
+        const string circle = "Traction Circle";
+        const string bar = "Bar Chart (time in range)";
+        const string video = "Video";
+        const string tick = "  ✓";
+        string current = VideoPane.IsVisible ? video : barChartShown ? bar : circle;
+        List<string> items = new() { circle, bar };
+        if (videoPath != null)
+        {
+            items.Add(video);
+        }
+        string? choice = await DisplayActionSheetAsync("Lower Right Pane", "Cancel", null,
+            items.Select(item => item == current ? item + tick : item).ToArray());
+        choice = choice?.Replace(tick, "");
+        if (choice == null || choice == current)
+        {
+            return;
+        }
+        switch (choice)
+        {
+            case circle:
+                barChartShown = false;
+                ShowVideoPane(false);
+                SaveConfig();
+                break;
+            case bar:
+                barChartShown = true;
+                ShowVideoPane(false);
+                SaveConfig();
+                BarChartView.Invalidate();
+                if (barChartChannel.Length == 0)
+                {
+                    await OpenBarChartSetupAsync(); // nothing to chart yet - pick a channel
+                }
+                break;
+            case video:
+                ShowVideoPane(true);
+                break;
+        }
+    }
+
     /// <summary>The lower right pane shows the video when it's open there, else the bar chart
     /// (Channels > Bar Chart, Show) or the Traction Circle.</summary>
     private void UpdateLowerPane()

@@ -31,7 +31,11 @@ public sealed class TrackTimingPage : ContentPage
     {
         Title = "Lap/Sector Times";
 
-        List<(RunData Run, RunTiming Timing)> timings = TrackMapAlignment.GetRunTimings(dataLogger, map).ToList();
+        // a lap overlay run repeats a lap its source run already lists - skip it while the source is loaded
+        HashSet<string> loadedRuns = dataLogger.runData.Select(r => r.runName).ToHashSet();
+        List<(RunData Run, RunTiming Timing)> timings = TrackMapAlignment.GetRunTimings(dataLogger, map)
+            .Where(t => t.Run.LapSourceRunName == null || !loadedRuns.Contains(t.Run.LapSourceRunName))
+            .ToList();
 
         // segment columns come from the map's sector lines (Order 1..N), so every lap lines up in
         // the same columns even if a lap missed a sector; the closing Sn→Finish span is a column too

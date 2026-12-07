@@ -31,6 +31,7 @@
             <Button x:Name="ReplayToggleButton" Text="Replay: Off" Clicked="OnReplayToggleClicked" />
             <Button Text="Time" Clicked="OnTimeMenuClicked" />
             <Button Text="Video" Clicked="OnVideoMenuClicked" />
+            <Button Text="View" Clicked="OnViewMenuClicked" />
             <Button Text="Settings" Clicked="OnSettingsClicked" />
             <Button Text="About" Clicked="OnAboutClicked" />
         </HorizontalStackLayout>

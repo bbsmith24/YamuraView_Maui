@@ -16,6 +16,10 @@ a cool-down. The run is then sampled the way the hub logs it:
                reads negative GyroZ)
   record 0x51  extended GPS, 20 Hz by default: UTC date/time, lat/lon, course, speed, SIV,
                time of week, horizontal accuracy, fix type, RTK state
+  record 0x90  engine, 20 Hz: tach period, RPM, shift light (Miata 5-speed gearing)
+  record 0xE0  hub metadata (CAN id 0x10) naming/scaling A2D node 0's ports, then A2D mask
+               messages (CAN id 0x30), 100 Hz: Throttle % on port A0, Steering deg on A1
+               (+ = right), as 10-bit counts 102-921
 
 The log format has no altitude field, so none is written.
 
@@ -51,6 +55,27 @@ CAR_VMAX = 56.0              # m/s gearing/rev limit (~125 mph)
 MU_LAT = 1.20                # peak lateral g on street-legal race tires
 MU_BRAKE = 1.10              # peak braking g
 MU_DRIVE = 0.55              # traction-limited forward g (RWD, open-ish diff)
+
+# drivetrain (Miata 5-speed) and steering
+GEARS = [3.136, 1.888, 1.330, 1.000, 0.814]
+FINAL_DRIVE = 4.30
+TIRE_RADIUS = 0.29           # m, 205/50R15
+UPSHIFT_RPM = 7000.0
+DOWNSHIFT_TARGET_RPM = 6300.0   # downshift while braking once the lower gear lands below this
+REDLINE_RPM = 7200.0
+SHIFT_LIGHT_RPM = 6800.0
+MIN_RPM = 1800.0             # clutch slipping below this
+WHEELBASE = 2.265            # m
+STEERING_RATIO = 15.0
+UNDERSTEER_DEG_PER_G = 1.8   # road-wheel understeer gradient
+STEER_FULL_SCALE = 450.0     # steering sensor span, +/- degrees at the wheel
+
+# A2D node 0: the hub's metadata lines name and scale its ports (raw 10-bit counts, 0.5-4.5 V)
+A2D_NODE = 0
+A2D_METADATA = [
+    "ad0.A0=analog, Throttle, %, 102, 921, 0, 100",
+    f"ad0.A1=analog, Steering, deg, 102, 921, {-STEER_FULL_SCALE:g}, {STEER_FULL_SCALE:g}",
+]
 
 
 # ----------------------------------------------------------------------------------------------
@@ -164,6 +189,8 @@ def main():
         ap.error("--laps must be at least 3")
     if args.imu_hz % args.gps_hz != 0:
         ap.error("--gps-hz must divide --imu-hz")
+    if args.imu_hz % 20 != 0:
+        ap.error("--imu-hz must be a multiple of 20 (the RPM node's rate)")
     rng = np.random.default_rng(args.seed)
 
     track = json.load(open(args.track, encoding="utf-8"))
@@ -280,6 +307,56 @@ def main():
     gyro_x = np.gradient(pitch) / dt + 0.25 * rng.standard_normal(m) - 0.1
     gyro_z = -yaw + 0.3 * rng.standard_normal(m) + 0.2
 
+    # ---- driver and drivetrain: gear, RPM, throttle, steering ----
+    wheel_rpm = vi / TIRE_RADIUS * 60.0 / (2.0 * math.pi)
+    gear = np.zeros(m, dtype=int)
+    rpm = np.zeros(m)
+    throttle_cut = np.zeros(m, dtype=bool)        # upshift: throttle lifted
+    blip = np.zeros(m, dtype=bool)                # downshift: throttle blipped
+    shift_len = int(round(0.15 * args.imu_hz))
+    g = next((k for k in range(len(GEARS)) if wheel_rpm[0] * GEARS[k] * FINAL_DRIVE < UPSHIFT_RPM - 500), len(GEARS) - 1)
+    last_shift = -10 * args.imu_hz
+    for i in range(m):
+        r = wheel_rpm[i] * FINAL_DRIVE
+        if i - last_shift > shift_len * 2:
+            if g < len(GEARS) - 1 and r * GEARS[g] > UPSHIFT_RPM and ali[i] > 0:
+                g += 1
+                last_shift = i
+                throttle_cut[i:i + shift_len] = True
+            elif g > 0 and ali[i] < -0.25 * G and r * GEARS[g - 1] < DOWNSHIFT_TARGET_RPM:
+                g -= 1
+                last_shift = i
+                blip[i:i + shift_len] = True
+            elif g > 0 and ali[i] >= 0 and r * GEARS[g] < 2500:
+                g -= 1                            # bogging (cool-down, pit lane): drop a gear
+                last_shift = i
+        gear[i] = g
+        rpm[i] = max(MIN_RPM, r * GEARS[g])
+    rpm = rpm + 15.0 * rng.standard_normal(m)
+
+    # throttle: the fraction of full power the motion needs (0 while braking), lifted for
+    # upshifts and blipped for downshifts, smoothed to a driver's foot
+    need = (CAR_MASS * ali + CAR_DRAG * vi * vi + CAR_ROLLING) * vi / CAR_POWER
+    throttle = np.clip(need, 0.0, 1.0)
+    throttle[ali < -0.15 * G] = 0.0
+    throttle[throttle_cut] = 0.0
+    throttle[blip] = 0.35
+    throttle = np.clip(smooth(throttle, 0.04 * args.imu_hz) + 0.004 * rng.standard_normal(m), 0.0, 1.0) * 100.0
+
+    # steering wheel angle: geometric (wheelbase x curvature) plus understeer, times the rack
+    # ratio, with the small corrections a driver makes; + = turning right
+    road_wheel = np.degrees(WHEELBASE * ki) + UNDERSTEER_DEG_PER_G * a_lat / G
+    steering = STEERING_RATIO * road_wheel + 2.5 * smooth_noise(m, 0.3 * args.imu_hz, rng) + 0.3 * rng.standard_normal(m)
+    steering = np.clip(steering, -STEER_FULL_SCALE, STEER_FULL_SCALE)
+
+    def to_counts(value, lo, hi):
+        return np.clip(np.round(102.0 + (value - lo) / (hi - lo) * (921.0 - 102.0)), 0, 1023).astype(int)
+
+    throttle_raw = to_counts(throttle, 0.0, 100.0)
+    steering_raw = to_counts(steering, -STEER_FULL_SCALE, STEER_FULL_SCALE)
+    shift_state = np.where(rpm >= REDLINE_RPM, 2, np.where(rpm >= SHIFT_LIGHT_RPM, 1, 0))
+    rpm_step = args.imu_hz // 20                  # RPM node reports at 20 Hz
+
     # GPS: RTK-fixed quality, a couple of cm of scatter
     step = args.imu_hz // args.gps_hz
     gidx = np.arange(0, m, step)
@@ -298,10 +375,23 @@ def main():
     gi = 0
     imu_rec = struct.Struct("<BI6f")
     gps_rec = struct.Struct("<BIHBBBBBiiiiBIIBB")
+    rpm_rec = struct.Struct("<BIIHBB")
+    a2d_payload = struct.Struct("<IBBBHH")          # timestamp, analog mask, digital mask, bits, A0, A1
     with open(log_path, "wb") as f:
+        # hub metadata (0xE0, CAN id 0x10): one config.ini line per configured A2D port
+        for line in A2D_METADATA:
+            text = line.encode("utf-8")
+            f.write(struct.pack("<BBB", 0xE0, 0x10, len(text)) + text)
         for i in range(m):
             ms = hub_ms0 + int(round(t[i] * 1000.0))
             f.write(imu_rec.pack(0x41, ms, gX[i], gY[i], gZ[i], gyro_x[i], gyro_y[i], gyro_z[i]))
+            # A2D node mask message (0xE0, CAN id 0x30 + node): ports 0 and 1 analog
+            payload = a2d_payload.pack(ms, 0b11, 0, 0, int(throttle_raw[i]), int(steering_raw[i]))
+            f.write(struct.pack("<BBB", 0xE0, 0x30 + A2D_NODE, len(payload)) + payload)
+            if i % rpm_step == 0:
+                # engine node: tach period (us, 2 pulses/rev on a 4-cylinder), rpm, shift light
+                period_us = int(30_000_000 / max(rpm[i], 1.0))
+                f.write(rpm_rec.pack(0x90, ms, period_us, int(round(rpm[i])), int(shift_state[i]), 0))
             if i in gps_set:
                 utc = start_utc + datetime.timedelta(seconds=float(t[i]))
                 gps_time = utc + datetime.timedelta(seconds=GPS_LEAP_SECONDS)
@@ -402,6 +492,11 @@ def main():
               f"S3 {lt - sp[1]:.2f}  vmax {lap_v.max() * 2.23694:.0f} mph  vmin {lap_v.min() * 2.23694:.0f} mph  ({kind}){tag}")
     print(f"peak lateral {np.abs(a_lat).max() / G:.2f} g, peak braking {-ali.min() / G:.2f} g, "
           f"peak accel {ali.max() / G:.2f} g")
+    upshifts = int(np.sum(np.diff(gear) > 0))
+    downshifts = int(np.sum(np.diff(gear) < 0))
+    print(f"rpm {rpm.min():.0f}-{rpm.max():.0f}, gears {gear.min() + 1}-{gear.max() + 1}, "
+          f"{upshifts} upshifts / {downshifts} downshifts, throttle 100% {np.mean(throttle > 99) * 100:.0f}% of the time, "
+          f"steering {steering.min():.0f} to {steering.max():.0f} deg")
     print(f"session {t[-1] / 60:.1f} min, {m} IMU records @ {args.imu_hz} Hz, {len(gidx)} GPS records @ {args.gps_hz} Hz")
     print(f"wrote {log_path} ({os.path.getsize(log_path) / 1e6:.1f} MB)")
     print(f"wrote {map_path}")

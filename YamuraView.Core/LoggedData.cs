@@ -130,6 +130,14 @@ namespace YamuraView.Core
         /// </summary>
         public double GpsUtcOffsetSeconds { get; set; } = double.NaN;
 
+        /// <summary>For a lap cut out of another run by the lap overlay (see
+        /// <see cref="LapSplitter"/>): the run it came from; null for a run loaded from a file.</summary>
+        public string? LapSourceRunName { get; set; }
+        /// <summary>Lap overlay run: the lap's number in its source run (1-based); 0 otherwise.</summary>
+        public int LapNumber { get; set; }
+        /// <summary>Lap overlay run: the lap's time, seconds; null otherwise.</summary>
+        public float? LapTime { get; set; }
+
         public RunData(string run)
         {
             runName = run;

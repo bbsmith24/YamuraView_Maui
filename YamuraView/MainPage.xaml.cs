@@ -1449,8 +1449,16 @@ public partial class MainPage : ContentPage
     {
         const string alignRuns = "Align Runs";
         const string lapSector = "Lap/Sector Times";
+        const string lapOverlay = "Lap Overlay";
+        const string removeLapOverlay = "Remove Lap Overlay";
         const string deltaTime = "Delta Time";
-        string choice = await DisplayActionSheetAsync("Time", "Cancel", null, alignRuns, lapSector, deltaTime);
+        List<string> items = new() { alignRuns, lapSector, lapOverlay };
+        if (dataLogger.runData.Any(r => r.LapSourceRunName != null))
+        {
+            items.Add(removeLapOverlay);
+        }
+        items.Add(deltaTime);
+        string choice = await DisplayActionSheetAsync("Time", "Cancel", null, items.ToArray());
         switch (choice)
         {
             case alignRuns:
@@ -1459,10 +1467,164 @@ public partial class MainPage : ContentPage
             case lapSector:
                 OnTrackTimingClicked(sender, e);
                 break;
+            case lapOverlay:
+                await ShowLapOverlayAsync();
+                break;
+            case removeLapOverlay:
+                RemoveLapOverlay();
+                break;
             case deltaTime:
                 OnDeltaTimeClicked(sender, e);
                 break;
         }
+    }
+
+    /// <summary>
+    /// Time &gt; Lap Overlay: cuts a run into one run per complete lap of the active circuit track
+    /// map (see <see cref="LapSplitter"/>), each starting at time and distance zero on the start
+    /// line, so the laps overlay on the Strip Chart like separate runs. The laps get the channels
+    /// the source run had on the Strip Chart, and the source run is hidden. Overlaying a run again
+    /// replaces its earlier laps.
+    /// </summary>
+    private async Task ShowLapOverlayAsync()
+    {
+        const string title = "Lap Overlay";
+        TrackMap? map = dataLogger.AlignmentTrackMap;
+        if (map == null)
+        {
+            await DisplayAlertAsync(title, "Load a track map first (Files > Open, or Files > Track Map > Load Track Map).", "OK");
+            return;
+        }
+        if (!map.SameStartFinish)
+        {
+            await DisplayAlertAsync(title, $"'{map.Name}' is a point-to-point map - lap overlay needs a circuit map (start line = finish line).", "OK");
+            return;
+        }
+        List<RunData> sources = dataLogger.runData.Where(r => r.LapSourceRunName == null).ToList();
+        if (sources.Count == 0)
+        {
+            await DisplayAlertAsync(title, "Load a log file first.", "OK");
+            return;
+        }
+        RunData? source = sources[0];
+        if (sources.Count > 1)
+        {
+            string choice = await DisplayActionSheetAsync("Lap Overlay - pick the run", "Cancel", null,
+                sources.Select(r => r.runName).ToArray());
+            source = sources.FirstOrDefault(r => r.runName == choice);
+            if (source == null)
+            {
+                return; // cancelled
+            }
+        }
+
+        List<RunData> laps = OverlayLaps(source, map);
+        if (laps.Count == 0)
+        {
+            await DisplayAlertAsync(title, $"{source.runName} has no complete lap of '{map.Name}' (it needs two start-line crossings).", "OK");
+            return;
+        }
+        RecomputeDeltaTime();
+        UpdateCursorEligibleRuns();
+        ResetZoomToFull();
+
+        RunData best = laps.MinBy(l => l.LapTime ?? float.MaxValue)!;
+        await DisplayAlertAsync(title,
+            $"{laps.Count} laps of {source.runName} overlaid, each starting at 0 on the start line; {source.runName} itself is hidden.\n\n" +
+            $"Best: {best.runName}.\n\n" +
+            "Files > Show / Hide Runs picks the laps to compare. Time > Delta Time with the best lap as the base shows where each lap gains or loses time. " +
+            "Time > Remove Lap Overlay goes back to the whole run.", "OK");
+    }
+
+    /// <summary>
+    /// Cuts <paramref name="source"/> into its complete laps of the circuit <paramref name="map"/>
+    /// and adds them as runs (replacing any earlier laps of it), each showing the Strip Chart
+    /// channels the source run showed, and hides the source run. Returns the laps; empty - and
+    /// nothing changed - when the run has no complete lap. The caller recomputes Delta-T and
+    /// refreshes the charts.
+    /// </summary>
+    private List<RunData> OverlayLaps(RunData source, TrackMap map)
+    {
+        List<RunData> laps = LapSplitter.Split(source, map);
+        if (laps.Count == 0)
+        {
+            return laps;
+        }
+
+        // overlaying the same run again replaces its earlier laps
+        List<string> earlier = dataLogger.runData.Where(r => r.LapSourceRunName == source.runName).Select(r => r.runName).ToList();
+        if (earlier.Count > 0)
+        {
+            RemoveRuns(earlier);
+        }
+
+        // the laps show what the source run showed on the Strip Chart (or the defaults)
+        List<string> channels = stripChartSelection.Where(s => s.RunName == source.runName).Select(s => s.ChannelName).ToList();
+        if (channels.Count == 0)
+        {
+            channels = source.channels.Keys.Where(stripChartDefaultChannelNames.Contains).ToList();
+        }
+        foreach (RunData lap in laps)
+        {
+            dataLogger.runData.Add(lap);
+            selectionInitializedRuns.Add(lap.runName);
+            foreach (string channel in channels.Where(lap.channels.ContainsKey))
+            {
+                stripChartSelection.Add((lap.runName, channel));
+            }
+            if (deltaTimeBaseRunName != null)
+            {
+                stripChartSelection.Add((lap.runName, DeltaTime.ChannelName));
+            }
+            trackMapSelectedRuns.Add(lap.runName);
+            tractionCircleSelectedRuns.Add(lap.runName);
+        }
+        hiddenRuns.Add(source.runName);
+        // the laps carry their own start-line alignment
+        alignedRunCount = dataLogger.runData.Count;
+        AppLogger.Log($"Lap overlay: {laps.Count} laps of {source.runName}, best {laps.MinBy(l => l.LapTime ?? float.MaxValue)!.runName}");
+        return laps;
+    }
+
+    /// <summary>
+    /// The default view of a session on a circuit: every run in <paramref name="runs"/> with at
+    /// least one complete lap of the active circuit track map (two or more start-line crossings)
+    /// is shown as a lap overlay instead of one long trace. Lap runs themselves are skipped.
+    /// Returns how many runs were overlaid.
+    /// </summary>
+    private int AutoOverlayLaps(IEnumerable<RunData> runs)
+    {
+        TrackMap? map = dataLogger.AlignmentTrackMap;
+        if (map == null || !map.SameStartFinish)
+        {
+            return 0;
+        }
+        int overlaid = 0;
+        foreach (RunData run in runs.Where(r => r.LapSourceRunName == null).ToList())
+        {
+            if (OverlayLaps(run, map).Count > 0)
+            {
+                overlaid++;
+            }
+        }
+        if (overlaid > 0)
+        {
+            UpdateCursorEligibleRuns();
+            ResetZoomToFull();
+        }
+        return overlaid;
+    }
+
+    /// <summary>Time &gt; Remove Lap Overlay: unloads every lap overlay run and shows their
+    /// source runs again.</summary>
+    private void RemoveLapOverlay()
+    {
+        List<RunData> laps = dataLogger.runData.Where(r => r.LapSourceRunName != null).ToList();
+        HashSet<string> sources = laps.Select(r => r.LapSourceRunName!).ToHashSet();
+        RemoveRuns(laps.Select(r => r.runName).ToList());
+        hiddenRuns.ExceptWith(sources);
+        UpdateCursorEligibleRuns();
+        ResetZoomToFull();
     }
 
     /// <summary>Top-bar "Files": the combined Open and the Track Map menu, in one button to
@@ -1850,6 +2012,8 @@ public partial class MainPage : ContentPage
                 }
             }
             alignedRunCount = dataLogger.runData.Count;
+            // a session with complete laps opens as a lap overlay
+            AutoOverlayLaps(mapRuns);
             RecomputeDeltaTime();
             RefreshCharts();
             if (mapWarnings.Count > 0)
@@ -2673,12 +2837,33 @@ public partial class MainPage : ContentPage
             return true;
         }
 
+        // laps cut against an earlier map go; they're rebuilt against this one below (and a run
+        // with no complete lap of it is shown whole again)
+        List<RunData> staleLaps = dataLogger.runData.Where(r => r.LapSourceRunName != null).ToList();
+        if (staleLaps.Count > 0)
+        {
+            RemoveRuns(staleLaps.Select(r => r.runName).ToList());
+            hiddenRuns.ExceptWith(staleLaps.Select(r => r.LapSourceRunName!));
+        }
+        List<RunData> fileRuns = dataLogger.runData.ToList();
+
         string? warning = TrackMapAlignment.ApplyToAllRuns(dataLogger, map);
         alignedRunCount = dataLogger.runData.Count;
+        // sessions with complete laps switch to a lap overlay
+        int overlaid = AutoOverlayLaps(fileRuns);
+        if (staleLaps.Count > 0 && overlaid == 0)
+        {
+            UpdateCursorEligibleRuns();
+            ResetZoomToFull();
+        }
         RecomputeDeltaTime();
         RefreshCharts();
-        await DisplayAlertAsync("Load Track Map",
-            warning ?? $"Aligned {dataLogger.runData.Count} run(s) to '{map.Name}'.", "OK");
+        string message = warning ?? $"Aligned {fileRuns.Count} run(s) to '{map.Name}'.";
+        if (overlaid > 0)
+        {
+            message += $"\n\nShowing the laps of {overlaid} run(s) overlaid - Time > Remove Lap Overlay shows the whole run.";
+        }
+        await DisplayAlertAsync("Load Track Map", message, "OK");
         return true;
     }
 

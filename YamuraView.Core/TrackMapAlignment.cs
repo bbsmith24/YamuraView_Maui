@@ -102,7 +102,7 @@ namespace YamuraView.Core
         /// calculated Distance channel (falling back to Distance-GPS), or null if the run has no
         /// distance data. Interpolated rather than nearest-sample so it matches the sub-sample
         /// crossing time.</summary>
-        private static float? DistanceAtTime(RunData run, float rawTime)
+        internal static float? DistanceAtTime(RunData run, float rawTime)
         {
             foreach (string name in new[] { "Distance", "Distance-GPS" })
             {
