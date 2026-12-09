@@ -711,6 +711,48 @@ namespace YamuraView.Core
             }
         }
 
+        /// <summary>CAN id of the GPS-RTK node's status record (logged as a length-prefixed record).</summary>
+        const byte RtkStatusCanId = 0x51;
+        const int RtkStatusSize = 20;
+        const ushort RtkAgeNone = 0xFFFF;
+        const byte RtkWifiConnected = 2;
+
+        /// <summary>
+        /// GPS-RTK node status (YamuraLog_Common RTK_Status_Structure): timestamp, bridge alive, WiFi
+        /// state, RSSI, NTRIP state, GGA source, RTCM frames/s, RTCM bytes/s, correction age (ms),
+        /// F9P bytes/s, bad frames, hub settings, reserved. The bridge's own fields only mean
+        /// something while it is answering, so they are skipped when it isn't.
+        /// </summary>
+        private static void ReadRtkStatus(byte[] payload, RunData run, string runName, float absTime)
+        {
+            bool alive = payload[4] != 0;
+            byte wifiState = payload[5];
+            sbyte rssi = unchecked((sbyte)payload[6]);
+            byte ntripState = payload[7];
+            byte ggaSource = payload[8];
+            ushort rtcmBytesPerSec = BitConverter.ToUInt16(payload, 10);
+            ushort correctionAgeMs = BitConverter.ToUInt16(payload, 12);
+            ushort badFrames = BitConverter.ToUInt16(payload, 16);
+            AddGroupPoint(run, runName, "NTRIP", "NTRIP-Bridge", "NTRIP bridge (ESP32) answering (0 no, 1 yes)", absTime, alive ? 1 : 0);
+            AddGroupPoint(run, runName, "NTRIP", "NTRIP-Rate", "Corrections from the caster (bytes/s)", absTime, rtcmBytesPerSec);
+            if (!alive)
+            {
+                return;
+            }
+            AddGroupPoint(run, runName, "NTRIP", "NTRIP-State", "NTRIP (0 no wifi, 1 no login, 2 waiting for position, 3 logging in, 4 streaming, 5 retrying, 6 refused)", absTime, ntripState);
+            AddGroupPoint(run, runName, "NTRIP", "NTRIP-WiFi", "NTRIP bridge WiFi (0 no network, 1 searching, 2 connected)", absTime, wifiState);
+            if (wifiState == RtkWifiConnected)
+            {
+                AddGroupPoint(run, runName, "NTRIP", "NTRIP-RSSI", "NTRIP bridge WiFi signal (dBm)", absTime, rssi);
+            }
+            if (correctionAgeMs != RtkAgeNone)
+            {
+                AddGroupPoint(run, runName, "NTRIP", "NTRIP-Age", "Age of the last correction from the caster (s)", absTime, correctionAgeMs / 1000.0F);
+            }
+            AddGroupPoint(run, runName, "NTRIP", "NTRIP-GGA", "Position sent to the caster (0 none, 1 F9P, 2 fallback)", absTime, ggaSource);
+            AddGroupPoint(run, runName, "NTRIP", "NTRIP-BadFrames", "RTCM3 frames with a bad CRC since the bridge started", absTime, badFrames);
+        }
+
         static readonly string[] TpmsWheelNames = { "FL", "FR", "RL", "RR" };
         const byte TpmsFlagAlarm = 0x01;
         const byte TpmsFlagNoTemp = 0x02;
@@ -1093,6 +1135,15 @@ namespace YamuraView.Core
                                     absTime -= offsetTime;
                                     dataLogger.runData[runIdx].channels["Time"].AddPoint(absTime, absTime);
                                     ReadAdMaskMessage(payload, canId - 0x30, dataLogger.runData[runIdx], runName, absTime, channelSetups, adChannelNames);
+                                    break;
+                                // GPS-RTK node status: its ESP32 NTRIP bridge, once a second
+                                case RtkStatusCanId when payload.Length >= RtkStatusSize:
+                                    absTime_uint = BitConverter.ToUInt32(payload, 0);
+                                    absTime = absTime_uint / 1000.0F;
+                                    offsetTime = offsetTime < 0.0F ? absTime : offsetTime;
+                                    absTime -= offsetTime;
+                                    dataLogger.runData[runIdx].channels["Time"].AddPoint(absTime, absTime);
+                                    ReadRtkStatus(payload, dataLogger.runData[runIdx], runName, absTime);
                                     break;
                                 // hub metadata - text lines, written when logging starts (ahead of the data)
                                 case HubMetadataCanId:
